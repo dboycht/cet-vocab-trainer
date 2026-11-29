@@ -253,6 +253,8 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
   同一道题在两个章节各考一次是允许的（源题库确实会这样）。
 - 导入前先自检：`node tools/check_quizbook.mjs <题库.json>`，
   选项字母与答案对不上、单选却给了多个答案、同章重复这类硬错会逐条列出。
+- 手上有一份真题库时，可以连「真实导入 + 逐章筛选」一起验：
+  `CVT_QUIZ_FIXTURE=<题库.json> node tools/verify.mjs`（没有夹具就 `⏭` 跳过，不会假装通过）。
 
 ### 助记技巧
 
@@ -296,6 +298,7 @@ cet-vocab-trainer/
 │   ├── check_launcher.mjs      启动器门禁（.bat 必须纯 ASCII + 全 CRLF，可 --fix）
 │   ├── check_wordbook.mjs      数据门禁（13 项）
 │   ├── check_quizbook.mjs      题库 JSON 自检（导入前跑，逐条列出结构硬错）
+│   ├── check_quiz_fixture.mjs  真实题库夹具门禁（有夹具才跑：真实导入 + 逐章筛选）
 │   ├── cdp_probe.mjs           真浏览器端到端门禁（项数现读，CDP 直连）
 │   └── verify.mjs              一键跑三道门禁
 ├── android/                    安卓版（WebView 资产壳，完全离线）

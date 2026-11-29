@@ -36,13 +36,13 @@ async function reachable() {
 }
 
 console.log("=".repeat(62));
-console.log(" Gate 0/3 · 启动器（用户双击的那个 .bat）");
+console.log(" Gate 0/4 · 启动器（用户双击的那个 .bat）");
 console.log("=".repeat(62));
 const launcherCode = await run("check_launcher.mjs");
 
 console.log("");
 console.log("=".repeat(62));
-console.log(" Gate 1/3 · 词库数据完整性 + 助记文件校验");
+console.log(" Gate 1/4 · 词库数据完整性 + 助记文件校验");
 console.log("=".repeat(62));
 const dataCode = await run("check_wordbook.mjs");
 const tipsCode = await run("validate_tips.mjs");
@@ -54,7 +54,7 @@ if (process.argv.includes("--data")) {
 
 console.log("");
 console.log("=".repeat(62));
-console.log(" Gate 2/3 · 真浏览器端到端");
+console.log(" Gate 2/4 · 真浏览器端到端");
 console.log("=".repeat(62));
 
 /* ---- 自己准备服务：已在跑就复用，没在跑就起临时实例 ---- */
@@ -90,6 +90,15 @@ try {
 
 console.log("");
 console.log("=".repeat(62));
-console.log(` 汇总：启动器 ${launcherCode === 0 ? "✅" : "❌"} · 数据 ${dataCode === 0 ? "✅" : "❌"} · 助记 ${tipsCode === 0 ? "✅" : "❌"} · 浏览器 ${webCode === 0 ? "✅" : "❌"}`);
+console.log(" Gate 3/4 · 真实题库夹具（可选：有 CVT_QUIZ_FIXTURE 才跑）");
 console.log("=".repeat(62));
-process.exit(launcherCode || dataCode || tipsCode || webCode ? 1 : 0);
+const quizCode = await run("check_quiz_fixture.mjs");
+const quizMark = quizCode === 0 ? "✅" : quizCode === 3 ? "⏭" : "❌";
+
+console.log("");
+console.log("=".repeat(62));
+console.log(` 汇总：启动器 ${launcherCode === 0 ? "✅" : "❌"} · 数据 ${dataCode === 0 ? "✅" : "❌"} · 助记 ${tipsCode === 0 ? "✅" : "❌"} · 浏览器 ${webCode === 0 ? "✅" : "❌"} · 夹具 ${quizMark}`);
+console.log("=".repeat(62));
+/* ⏭ = 本机没有夹具（SKIP，不算失败）；真红仍然只由 exit 1 决定 */
+const bad = launcherCode || dataCode || tipsCode || webCode || (quizCode === 1 ? 1 : 0);
+process.exit(bad ? 1 : 0);
