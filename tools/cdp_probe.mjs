@@ -58,13 +58,25 @@ const URL_ = arg("--url", "http://127.0.0.1:8710/");
  */
 const PORT = Number(arg("-P", arg("--port", "9463")));
 
+/*
+ * 浏览器候选路径：按平台列出常见安装位置，再按顺序取第一个存在的。
+ * 门禁要两端都能跑（Windows / macOS），所以路径表里两个平台都在；
+ * 装在别处时用 `CVT_BROWSER=/path/to/chrome node tools/verify.mjs` 显式指定，别改断言。
+ */
 const CANDIDATES = [
+  process.env.CVT_BROWSER,
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-];
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+].filter(Boolean);
 const browser = CANDIDATES.find((p) => existsSync(p));
-if (!browser) { console.error("[FAIL] 找不到 Chrome/Edge"); process.exit(2); }
+if (!browser) {
+  console.error("[FAIL] 找不到 Chrome/Edge/Chromium（可用 CVT_BROWSER=/path/to/browser 指定）");
+  process.exit(2);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
