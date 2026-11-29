@@ -1105,3 +1105,34 @@ kbd {
   .times-bar { flex-basis: 4px; }
 }
 
+
+/* ============ 题库（2.0.1）：与词库共用外壳，只加这几条样式 ============ */
+
+/* 题干是句子，不是单词：字号降下来、行高放开，长题不至于把卡片撑爆 */
+.word.q-stem {
+  font-family: var(--font-cn);
+  font-size: clamp(19px, 2.9vw, 27px);
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: 0;
+}
+/* 多选题：勾上但还没提交 */
+.opt.picked { border-color: var(--seal); background: rgba(168, 50, 30, .08); }
+.opt.picked .k { color: var(--seal); border-color: rgba(168, 50, 30, .5); }
+.mcq-submit {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 2px;
+}
+.mcq-submit .btn { flex: 0 0 auto; }
+/* 书列表里的「题库」徽记：与内置/当前的绿完全不同色，扫一眼能分清 */
+.bk-tag.quiz { background: var(--seal); color: #fff; }
+/* 章节筛选器：跟 .sub-btn 同一排的观感 */
+.quiz-chapters select {
+  font-family: var(--font-cn); font-size: 14px; color: var(--ink);
+  background: rgba(255, 255, 255, .6);
+  border: 1px solid var(--rule-strong); border-radius: var(--r);
+  padding: 7px 12px; max-width: 60vw;
+}
+/* 统计页用时曲线的题库题型配色 */
+.times-bar.t-single { background: var(--jade); }
+.times-bar.t-multi { background: var(--amber); }

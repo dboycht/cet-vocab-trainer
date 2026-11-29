@@ -71,8 +71,21 @@ const QT_DESC = {
   spell: '看中文释义，把英文单词完整打出来',
 };
 
+/**
+ * 题库（2.0.1）：第二种「书」的题型。
+ *
+ * 词库是「一个词 ↔ 一条释义」，题库是「一道题 ↔ 一组选项 + 正确答案集合」。
+ * 两者共用同一套外壳（学习卡 / 测验 / 统计 / 排期），差别只在这两个常量和
+ * 卡片渲染分支 —— 题库的题型由题目自己决定，不受「题型」设置影响。
+ */
+const QTYPES_QUIZ = ['single', 'multi'];
+QT_LABEL.single = '单选';
+QT_LABEL.multi = '多选';
+QT_DESC.single = '从四个选项里选出唯一正确的那个';
+QT_DESC.multi = '选全所有正确选项，漏选多选都算错';
+
 /** 慢答阈值（只有选择题用；拼写题不打字速度分） */
-const SLOW_MS = { en2cn: 10000, cn2en: 10000 };
+const SLOW_MS = { en2cn: 10000, cn2en: 10000, single: 15000, multi: 30000 };
 
 /**
  * 助记技巧的类别标签。**必须显示出来** —— 这类功能最大的坑是把编造的词源
@@ -199,6 +212,9 @@ function blankProgress() {
       en2cn: { a: 0, c: 0, ms: 0 },
       cn2en: { a: 0, c: 0, ms: 0 },
       spell: { a: 0, c: 0, ms: 0 },
+      // 题库两种题型（2.0.1）。词库书不用这两项，留着也无害。
+      single: { a: 0, c: 0, ms: 0 },
+      multi: { a: 0, c: 0, ms: 0 },
     },
     times: [],                 // 2.0.0 答题用时流水（环形，见 recordAnswer）——统计页画用时曲线
     streak: 0,
@@ -752,6 +768,9 @@ function pickType(card) {
 /* ---------------- 应用状态 ---------------- */
 const state = {
   wbId: null, wb: null, byWord: new Map(),
+  qById: new Map(),           // 题库：题目 id → { stem, options, answer, chapter, no, type }
+  chapterFilter: '',          // 题库：'' = 全部章节，否则只刷这一章
+  picks: [],                  // 多选题当前勾选（选项 key 数组）
   tips: new Map(),            // 首词 → { kind, tip }；词库与助记分开存（重新提取词库不会冲掉助记）
   mode: 'quiz',
   queue: [], idx: 0,
@@ -773,6 +792,107 @@ const state = {
   stats: { ok: 0, bad: 0 },   // 本轮计数
 };
 
+/* ---------------- 题库（2.0.1）：与词库共用外壳的第二种「书」 ---------------- */
+/*
+ * 为什么不做成一个独立应用：用户要的是「同一套刷题节奏换一种素材」——
+ * 学习卡 / 熟练度抽题 / 统计 / 备份这些机制与"背单词"无关，重写一遍只会
+ * 让两份代码各自长歪。所以题库只在**卡片怎么画、怎么判分**上分叉：
+ *
+ *   数据：doc.kind === 'quiz'，题目本体在 doc.questions
+ *   运行态：state.wb.words 仍然是一组 {word, def} —— 那是**引擎的键**
+ *          （进度卡、排期、统计、错词本都按它索引），题库里 word = 题目 id。
+ *          真正渲染时用 questionOf(key) 取回题干与选项。
+ *   判分：单选题选 1 个；多选题选全才算对（漏选、多选都是错）。
+ */
+const isQuizBook = () => state.wb?.kind === 'quiz';
+const questionOf = (key) => state.qById?.get(key) || null;
+const unitOf = () => (isQuizBook() ? '题' : '词');
+
+/** 正确答案的可读文本：`A、1840`；多选 `A、B、C` */
+function answerTextOf(q) {
+  if (!q) return '';
+  const keys = q.answer || [];
+  const texts = keys.map((k) => {
+    const o = (q.options || []).find((x) => x.k === k);
+    return o ? `${k}、${o.t}` : k;
+  });
+  return texts.join('；');
+}
+
+/** 题库文档 → 运行态书。引擎只认 words（键 + 一条可展示的 def），题目本体挂 questions */
+function quizDocToWb(doc) {
+  return {
+    id: doc.id, name: doc.name, kind: 'quiz', source: doc.source,
+    words: doc.questions.map((q) => ({ word: q.id, def: answerTextOf(q), pos: [], page: null })),
+    questions: doc.questions,
+  };
+}
+
+/** 列表/错题本里显示的一条题目：不显示内部 id，显示题号与章节 */
+function displayOf(key) {
+  if (!isQuizBook()) return key;
+  const q = questionOf(key);
+  if (!q) return key;
+  return `${q.chapter ? `${q.chapter} · ` : ''}第 ${q.no} 题`;
+}
+
+/** 章节清单（保持题库里的先后顺序，供筛选器用） */
+function chapterListOf() {
+  const out = [];
+  for (const e of state.wb?.words || []) {
+    const q = questionOf(e.word);
+    if (q && q.chapter && !out.includes(q.chapter)) out.push(q.chapter);
+  }
+  return out;
+}
+
+/**
+ * 当前可抽取的键（题库支持按章节筛）。
+ * 词库与「全部章节」时就是全库；题库筛了章节就只返回那一章的题。
+ */
+function scopedWords() {
+  const all = (state.wb?.words || []).map((w) => w.word);
+  if (!isQuizBook() || !state.chapterFilter) return all;
+  return all.filter((k) => questionOf(k)?.chapter === state.chapterFilter);
+}
+
+/** scopedWords 的条目版（统计/预测这些循环要拿整条记录，不只要键） */
+function scopedEntries() {
+  const keys = new Set(scopedWords());
+  return (state.wb?.words || []).filter((e) => keys.has(e.word));
+}
+
+/** 章节筛选条：只在题库书里显示；切换后由调用方重建队列 */
+function updateChapterBar() {
+  const bar = $('chapterBar');
+  if (!bar) return;
+  const quiz = isQuizBook();
+  bar.hidden = !quiz;
+  if (!quiz) return;
+  const sel = $('chapterSel');
+  const counts = new Map();
+  for (const e of state.wb.words) {
+    const ch = questionOf(e.word)?.chapter || '';
+    counts.set(ch, (counts.get(ch) || 0) + 1);
+  }
+  const opt = (v, label) => `<option value="${escapeHtml(v)}">${escapeHtml(label)}</option>`;
+  sel.innerHTML = opt('', `全部章节（${state.wb.words.length} 题）`) +
+    chapterListOf().map((c) => opt(c, `${c}（${counts.get(c) || 0} 题）`)).join('');
+  sel.value = state.chapterFilter;
+}
+
+/** 学习辅助条的文案跟着书类型走（题库里"过词"说不通） */
+function syncLearnBarLabels() {
+  const quiz = isQuizBook();
+  const set = (sub, html) => {
+    const el = document.querySelector(`[data-submode="${sub}"]`);
+    if (el) el.innerHTML = html;
+  };
+  set('flash', quiz ? '快速过题<small>不计成绩</small>' : '快速过词<small>不计成绩</small>');
+  set('browse', quiz ? '乱序浏览<small>标记错题</small>' : '乱序浏览<small>标记错词</small>');
+  set('new', quiz ? '回到学新题<small>主线</small>' : '回到学新词<small>主线</small>');
+}
+
 /* ---------------- 队列 ---------------- */
 /**
  * 已学过的词 = 有卡、且不在「学习中」状态。
@@ -790,7 +910,7 @@ function learnedWords(pool) {
 function buildQueue(opts = {}) {
   const today = localDayNum();
   const st = progress.settings;
-  const all = state.wb.words.map((w) => w.word);
+  const all = scopedWords();
   const pool = opts.onlyMistakes
     ? all.filter((w) => progress.mistakes.includes(w))
     : all;
@@ -919,12 +1039,12 @@ function enterQuizView(queue, batchMode) {
  */
 function quizCurrentBatch() {
   const words = (state.batchWords || []).filter((w) => getCard(w));
-  if (!words.length) { toast('这一批还没有学过的词'); return; }
+  if (!words.length) { toast(`这一批还没有学过的${unitOf()}`); return; }
   const queue = shuffle(words).map((w) => ({
     word: w, kind: 'quiz', type: pickType(getCard(w)),
   }));
   enterQuizView(queue, 'batchQuiz');
-  toast(`开始测验这一批 ${queue.length} 个词`);
+  toast(`开始测验这一批 ${queue.length} 个${unitOf()}`);
 }
 
 /**
@@ -932,14 +1052,14 @@ function quizCurrentBatch() {
  * 这是新机制的主线入口 —— 不按到期日，按"现在有多可能忘了"。
  */
 function quizByProficiency() {
-  const all = state.wb.words.map((w) => w.word);
+  const all = scopedWords();
   const learned = learnedWords(all);
-  if (!learned.length) { toast('还没有学过的词'); return; }
+  if (!learned.length) { toast('还没有学过的' + unitOf()); return; }
   const n = Math.min(progress.settings.reviewPerDay, learned.length);
   const picked = weightedSample(learned, n);
   const queue = picked.map((w) => ({ word: w, kind: 'quiz', type: pickType(getCard(w)) }));
   enterQuizView(queue, 'draw');
-  toast(`按熟练度抽了 ${picked.length} 个词`);
+  toast(`按熟练度抽了 ${picked.length} 个${unitOf()}`);
 }
 
 function summarizePool(pool) {
@@ -990,7 +1110,11 @@ function renderCard() {
   state.grade = null;
   state.flashRevealed = false;
 
-  $('word').textContent = meta.word;
+  // 题库：卡面是题干（可能很长，给 .q-stem 降字号并允许折行）
+  const quizQ = isQuizBook() ? questionOf(item.word) : null;
+  $('word').textContent = quizQ ? quizQ.stem : meta.word;
+  $('word').classList.toggle('q-stem', !!quizQ);
+  $('speakBtn').hidden = !!quizQ;      // 题库没有读音，别留一个点了只会念出题号的喇叭
   const w = $('word');
   w.style.animation = 'none'; void w.offsetWidth; w.style.animation = '';
   $('promptCn').hidden = true;
@@ -1019,7 +1143,15 @@ function renderCard() {
 
   const badges = $('posBadges');
   badges.innerHTML = '';
-  if (progress.settings.showPos) {
+  if (quizQ) {
+    // 题库没有词性；卡片上要能看出这题属于哪一章、什么题型
+    for (const txt of [quizQ.chapter || '未分章', QT_LABEL[quizQ.type] || '选择题']) {
+      const s = document.createElement('span');
+      s.className = 'pos-badge';
+      s.textContent = txt;
+      badges.appendChild(s);
+    }
+  } else if (progress.settings.showPos) {
     for (const p of meta.pos || []) {
       const s = document.createElement('span');
       s.className = 'pos-badge'; s.textContent = p;
@@ -1028,7 +1160,9 @@ function renderCard() {
   }
 
   setStateLabel(rec, isLearn);
-  $('cardPage').textContent = meta.page ? `原书 p.${meta.page}` : '';
+  $('cardPage').textContent = quizQ
+    ? `${quizQ.chapter ? `${quizQ.chapter} · ` : ''}第 ${quizQ.no} 题`
+    : (meta.page ? `原书 p.${meta.page}` : '');
   $('cardReps').textContent = rec
     ? `答过 ${rec.a || 0} 次 · 对 ${rec.c || 0} · 连对 ${rec.k || 0}${isMastered(rec) ? ' · 已记住' : ''}`
     : '首次接触';
@@ -1045,27 +1179,33 @@ function renderCard() {
   }
 
   if (isLearn) {
-    // ---- 新词首见：只教不考 ----
-    setTypeBadge('新词 · 先看一遍', 't-learn');
+    // ---- 首次见面：只教不考 ----
+    setTypeBadge(quizQ ? '新题 · 先看一遍' : '新词 · 先看一遍', 't-learn');
     $('learnNote').hidden = false;
     $('learnNote').dataset.hidden = '0';
-    $('lnTitle').textContent = '这是新词，先看一遍';
-    $('lnDef').textContent = meta.def || '（此条无释义）';
-    $('lnSub').innerHTML = '看完点「记住了，开始学」—— 明天它才会作为测验题出现。<br>' +
-      '从没见过的词让你 4 选 1 是纯蒙，测不出东西，所以第一次只教不考。';
+    $('lnTitle').textContent = quizQ ? '这道题的正确答案' : '这是新词，先看一遍';
+    $('lnDef').textContent = quizQ ? answerTextOf(quizQ) : (meta.def || '（此条无释义）');
+    $('lnSub').innerHTML = quizQ
+      ? '看完点「记住了，开始学」—— 它明天才会作为测验题出现。<br>' +
+        '第一次见面只教不考：还没见过题干就让你 4 选 1，测不出东西。'
+      : '看完点「记住了，开始学」—— 明天它才会作为测验题出现。<br>' +
+        '从没见过的词让你 4 选 1 是纯蒙，测不出东西，所以第一次只教不考。';
+    // 题库：把选项也摊开（干扰项本身就是知识，先看一眼再考）
+    if (quizQ) renderQuizOptions(quizQ, 'review');
     fillTip('ln', item.word);
     $('goLearn').hidden = false;
-    if (progress.settings.autoSpeak) speak(meta.word);
+    if (progress.settings.autoSpeak && !quizQ) speak(meta.word);
   } else if (isFlash || isBrowse) {
     // ---- 过词 / 浏览：自评，不计成绩 ----
-    setTypeBadge(isFlash ? '快速过词 · 不计成绩' : '乱序浏览', isFlash ? 't-flash' : 't-flash');
+    setTypeBadge(isFlash ? '快速过题 · 不计成绩' : '乱序浏览', 't-flash');
     $('learnNote').hidden = false;
     $('learnNote').dataset.hidden = '1';
-    $('lnTitle').textContent = '释义（按空格揭示）';
-    $('lnDef').textContent = meta.def || '（此条无释义）';
+    $('lnTitle').textContent = quizQ ? '答案（按空格揭示）' : '释义（按空格揭示）';
+    $('lnDef').textContent = quizQ ? answerTextOf(quizQ) : (meta.def || '（此条无释义）');
+    if (quizQ) renderQuizOptions(quizQ, 'review');
     $('lnSub').textContent = isFlash
-      ? '过词模式只标记错词，不改排期、不进成绩单。想真正验证记住了没有，请用「测验」。'
-      : '浏览模式只用来过一遍词表，标记的错词会进错词本。';
+      ? `过题模式只标记错题，不改排期、不进成绩单。想真正验证记住了没有，请用「测验」。`
+      : `浏览模式只用来过一遍${unitOf()}表，标记的错题会进错题本。`;
     fillTip('ln', item.word);
     if (isFlash) {
       $('goFlashBad').hidden = false;
@@ -1073,8 +1213,23 @@ function renderCard() {
       $('goFlashGood').hidden = false;
     }
     updateBrowseMark();
+  } else if (quizQ) {
+    // ---- 题库测验：选项来自题目本身，不由设置决定题型 ----
+    const q = {
+      type: quizQ.type, word: item.word, entry: meta, q: quizQ,
+      options: quizQ.options.map((o) => o.t),
+      answerKeys: quizQ.answer.slice(),
+      answerIndex: quizQ.type === 'single' ? quizQ.options.findIndex((o) => o.k === quizQ.answer[0]) : -1,
+    };
+    state.question = q;
+    state.questionStart = performance.now();
+    state.picks = [];
+    const compact = window.matchMedia('(max-width: 720px)').matches;
+    setTypeBadge(compact ? QT_LABEL[q.type] : `${QT_LABEL[q.type]} · ${QT_DESC[q.type]}`, `t-${q.type}`);
+    renderQuizOptions(quizQ, 'ask');
+    $('dunnoRow').hidden = false;
   } else {
-    // ---- 测验：客观判分 ----
+    // ---- 词库测验：客观判分 ----
     const q = buildQuestion(item.word, item.type || 'en2cn');
     state.question = q;
     state.questionStart = performance.now();
@@ -1100,8 +1255,9 @@ function renderCard() {
     // 「我不会」：不让你被迫瞎蒙（三种题型共用这一个入口）
     $('dunnoRow').hidden = false;
   }
-  // 只有「英→中」把英文词当题干；其余两种题型由中文释义当题干
-  $('word').hidden = !!(state.question && state.question.type !== 'en2cn');
+  // 词库：只有「英→中」把英文词当题干，其余两种由中文释义当题干；
+  // 题库：题干永远在 #word 里，选项题不能把它藏起来。
+  $('word').hidden = !quizQ && !!(state.question && state.question.type !== 'en2cn');
 
   // 底部按钮
   $('grades').hidden = false;
@@ -1122,10 +1278,11 @@ function renderCard() {
     : (b && b.size > 0
         ? (short
             ? `本批 ${Math.min(b.index, b.size)}/${b.size}`
-            : `第 ${state.idx + 1} 张 · 本批 ${Math.min(b.index, b.size)}/${b.size} 个新词`)
+            : `第 ${state.idx + 1} 张 · 本批 ${Math.min(b.index, b.size)}/${b.size} 个新${unitOf()}`)
         : `第 ${state.idx + 1} 张`);
   $('hint').textContent = hintText(item);
   $('kbdHint').innerHTML = kbdHintHtml(item);
+  updateChapterBar();
   updateRail();
   updateCounters();
 }
@@ -1146,27 +1303,51 @@ function setStateLabel(rec, isLearn) {
 /** 快捷键提示随模式与阶段变化，避免显示当前按了没用的键 */
 function kbdHintHtml(item) {
   if (!item) return '';
-  if (item.kind === 'learn') return '<kbd>空格</kbd> 记住了，开始学 · <kbd>S</kbd> 朗读';
+  const quiz = isQuizBook();
+  if (item.kind === 'learn') {
+    return `<kbd>空格</kbd> 记住了，开始学${quiz ? '' : ' · <kbd>S</kbd> 朗读'}`;
+  }
   if (state.mode === 'flash') {
     return state.flashRevealed
-      ? '<kbd>1</kbd> 不认识 · <kbd>2</kbd> 模糊 · <kbd>3</kbd> 认识 · <kbd>S</kbd> 朗读'
-      : '<kbd>空格</kbd> 揭示释义 · <kbd>S</kbd> 朗读';
+      ? `<kbd>1</kbd> 不认识 · <kbd>2</kbd> 模糊 · <kbd>3</kbd> 认识${quiz ? '' : ' · <kbd>S</kbd> 朗读'}`
+      : `<kbd>空格</kbd> 揭示${quiz ? '答案' : '释义'}${quiz ? '' : ' · <kbd>S</kbd> 朗读'}`;
   }
-  if (state.mode === 'browse') return '<kbd>空格</kbd> 显示释义 · <kbd>←</kbd> <kbd>→</kbd> 翻页 · <kbd>S</kbd> 朗读';
-  if (state.phase === 'answered') return '<kbd>空格</kbd> 下一个（答案会一直留着）· <kbd>S</kbd> 再听一遍';
+  if (state.mode === 'browse') {
+    return `<kbd>空格</kbd> 显示${quiz ? '答案' : '释义'} · <kbd>←</kbd> <kbd>→</kbd> 翻页${quiz ? '' : ' · <kbd>S</kbd> 朗读'}`;
+  }
+  if (state.phase === 'answered') {
+    return `<kbd>空格</kbd> 下一个（答案会一直留着）${quiz ? '' : ' · <kbd>S</kbd> 再听一遍'}`;
+  }
   const q = state.question;
   if (!q) return '';
+  if (q.q) {
+    return q.type === 'multi'
+      ? '<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 勾选 · <kbd>Enter</kbd> 提交 · <kbd>0</kbd> 我不会'
+      : '<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 选答案 · <kbd>0</kbd> 我不会';
+  }
   if (q.type === 'spell') return '打完按 <kbd>回车</kbd> 提交 · <kbd>0</kbd> 我不会 · <kbd>S</kbd> 朗读';
   return `<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 选答案 · <kbd>0</kbd> 我不会 · <kbd>S</kbd> 朗读`;
 }
 
 function hintText(item) {
-  if (item.kind === 'learn') return '看完点下面的按钮（或按空格）→ 明天它才会作为测验题出现';
-  if (state.mode === 'flash') return state.flashRevealed ? '自评一下（仅记错词，不计成绩）' : '空格 / 点按卡片  揭示释义';
-  if (item.kind === 'browse') return state.flashRevealed ? '按 → 继续' : '空格 / 点按卡片  显示释义';
+  const quiz = isQuizBook();
+  if (item.kind === 'learn') {
+    return quiz
+      ? '看完点下面的按钮（或按空格）→ 明天它才会作为测验题出现'
+      : '看完点下面的按钮（或按空格）→ 明天它才会作为测验题出现';
+  }
+  if (state.mode === 'flash') {
+    return state.flashRevealed ? '自评一下（仅记错题，不计成绩）' : `空格 / 点按卡片  揭示${quiz ? '答案' : '释义'}`;
+  }
+  if (item.kind === 'browse') return state.flashRevealed ? '按 → 继续' : `空格 / 点按卡片  显示${quiz ? '答案' : '释义'}`;
   if (state.phase === 'answered') return '答案会停在这里，看够了再继续 —— 这一步本身就是记忆';
   const q = state.question;
   if (!q) return '';
+  if (q.q) {
+    return q.type === 'multi'
+      ? '选全所有正确选项，再点「提交」—— 漏选、多选都算错；不会就按 0'
+      : '选出唯一正确的选项（键盘 1~4）；不会就按 0';
+  }
   if (q.type === 'spell') return '打出英文单词，回车提交；不会就按「我不会」';
   return `选出正确的${q.type === 'en2cn' ? '中文释义' : '英文单词'}（键盘 1~4）；不会就按 0`;
 }
@@ -1208,13 +1389,95 @@ function renderOptions(q) {
   });
 }
 
+/**
+ * 题库选项（2.0.1）。
+ *
+ * mode:
+ *   'ask'    可点。单选点一下即判；多选是「勾选 → 提交」，因为多选的答案
+ *            是一组集合，不能拿"最后一个点选"当答案。
+ *   'review' 只读（学习卡 / 过题）。直接标出正确项，不再判分。
+ *
+ * 选项字母用题目自己的 key（A/B/C/D），不信下标 —— 题库可能有五个选项，
+ * 也可能源数据里字母跳号，按下标渲染迟早对不上答案。
+ */
+function renderQuizOptions(q, mode) {
+  const box = $('options');
+  box.hidden = false;
+  box.innerHTML = '';
+  box.classList.add('q-opts');
+  const picking = mode === 'ask';
+  q.options.forEach((o) => {
+    const b = document.createElement('button');
+    b.className = 'opt';
+    b.dataset.key = o.k;
+    b.innerHTML = `<span class="k">${escapeHtml(o.k)}</span><span class="t">${escapeHtml(o.t)}</span>`;
+    const isAns = (q.answer || []).includes(o.k);
+    if (!picking) {
+      b.disabled = true;
+      b.classList.add(isAns ? 'correct' : 'dim');
+    } else {
+      b.addEventListener('click', () => {
+        if (state.phase !== 'asking') return;
+        if (q.type === 'multi') togglePick(o.k);
+        else submitChoiceKey(o.k);
+      });
+    }
+    box.appendChild(b);
+  });
+  if (picking && q.type === 'multi') {
+    const row = document.createElement('div');
+    row.className = 'mcq-submit';
+    row.innerHTML = '<button class="btn primary" id="mcqSubmit">提交</button>' +
+      '<span class="muted small" id="mcqCount">已选 0 项</span>';
+    box.appendChild(row);
+    $('mcqSubmit').addEventListener('click', submitPicks);
+    syncPickCount();
+  }
+}
+
+/** 多选题：点一下 = 勾上/取消，而不是立刻判分 */
+function togglePick(key) {
+  const i = state.picks.indexOf(key);
+  if (i >= 0) state.picks.splice(i, 1);
+  else state.picks.push(key);
+  for (const el of document.querySelectorAll('.opt[data-key]')) {
+    el.classList.toggle('picked', state.picks.includes(el.dataset.key));
+    el.setAttribute('aria-pressed', String(state.picks.includes(el.dataset.key)));
+  }
+  syncPickCount();
+}
+
+function syncPickCount() {
+  const n = state.picks.length;
+  $('mcqCount').textContent = `已选 ${n} 项 · 选全所有正确选项才算对`;
+  $('mcqSubmit').disabled = n === 0;
+}
+
+/** 单选题：点即判 */
+function submitChoiceKey(key) {
+  if (state.phase !== 'asking' || !state.question || !state.question.q) return;
+  const ok = state.question.answerKeys.length === 1 && state.question.answerKeys[0] === key;
+  submitAnswer(ok, { pickedKeys: [key] });
+}
+
+/** 多选题：集合相等才算对（漏选、多选都算错） */
+function submitPicks() {
+  if (state.phase !== 'asking' || !state.question || !state.question.q) return;
+  const picks = state.picks.slice().sort();
+  const ans = state.question.answerKeys.slice().sort();
+  const ok = picks.length === ans.length && picks.every((k, i) => k === ans[i]);
+  submitAnswer(ok, { pickedKeys: picks });
+}
+
 function updateBrowseMark() {
   const item = currentItem();
   const btn = document.querySelector('.bnav-mark');
   if (!btn || !item) return;
   const marked = progress.mistakes.includes(item.word);
   btn.classList.toggle('on', marked);
-  btn.textContent = marked ? '已在错词本' : '标记「不认识」';
+  btn.textContent = marked
+    ? (isQuizBook() ? '已在错题本' : '已在错词本')
+    : (isQuizBook() ? '标记「不会」' : '标记「不认识」');
 }
 
 function updateRail() {
@@ -1228,7 +1491,7 @@ function updateRail() {
 function countAll() {
   const today = localDayNum();
   let fresh = 0, learning = 0, due = 0, mastered = 0, asked = 0;
-  for (const w of state.wb.words) {
+  for (const w of scopedEntries()) {
     const c = getCard(w.word);
     if (!c || (!c.a && c.s === STATE.NEW)) { fresh++; continue; }
     if (c.a) asked++;
@@ -1236,12 +1499,16 @@ function countAll() {
     else if (c.d <= today) due++;
     if (isMastered(c)) mastered++;
   }
-  return { fresh, learning, due, mastered, asked, total: state.wb.words.length };
+  return { fresh, learning, due, mastered, asked, total: scopedWords().length };
 }
 
 function updateCounters() {
   const s = countAll();
   const d = progress.days[todayKey()] || { n: 0, ok: 0, bad: 0 };
+  // 顶栏标签跟着书类型走：题库里「待学新词」说不通
+  const newLabel = isQuizBook() ? '待学新题' : '待学新词';
+  const lab = $('ctrNew')?.previousElementSibling;
+  if (lab && lab.textContent !== newLabel) lab.textContent = newLabel;
   setCtr('ctrDue', s.due + s.learning);
   setCtr('ctrNew', s.fresh);
   setCtr('ctrToday', (d.ok || 0) + (d.bad || 0));
@@ -1266,7 +1533,7 @@ function showStamp(cls, label) {
 function submitChoice(i) {
   if (state.phase !== 'asking' || !state.question) return;
   const q = state.question;
-  if (q.type === 'spell') return;
+  if (q.type === 'spell' || q.q) return;      // 题库走 submitChoiceKey / submitPicks
   submitAnswer(i === q.answerIndex, { pickedIndex: i });
 }
 
@@ -1344,7 +1611,7 @@ function submitAnswer(correct, extra = {}) {
   } else if (correct) {
     $('fbHold').innerHTML = `<span class="dot"></span> 看够了按 <kbd>空格</kbd> 继续 —— 停留时间由你定`;
   } else {
-    $('fbHold').innerHTML = `看清正确答案再按 <kbd>空格</kbd> —— 这个词本轮还会再问你一次`;
+    $('fbHold').innerHTML = `看清正确答案再按 <kbd>空格</kbd> —— 这${unitOf()}本轮还会再问你一次`;
   }
 }
 
@@ -1385,6 +1652,9 @@ function renderFeedback(q, correct, grade, extra) {
       ? (grade === 1 ? '答对了，但只能算「模糊」' : '答对了')
       : '答错了';
   }
+
+  // 题库：答案行是「选项字母 + 原文」，不再是单词 + 释义
+  if (q.q) { renderQuizFeedback(q, correct, grade, extra); return; }
 
   // 答案行：词 + 内联朗读 + 释义（这是要你记住的那一行，所以给足字号）
   const answerHtml = `<span class="word">${escapeHtml(entry.word)}</span>` +
@@ -1430,6 +1700,50 @@ function renderFeedback(q, correct, grade, extra) {
     inp.classList.add(correct ? 'ok' : 'no');
     $('spellSubmit').disabled = true;
   }
+}
+
+/**
+ * 题库的判定反馈：答案行给字母 + 原文，多选还报「漏选/多选」。
+ * 与词库共用 #feedback 的骨架（判定语、停留提示、助记位），只是内容不同。
+ */
+function renderQuizFeedback(q, correct, grade, extra) {
+  const qq = q.q;
+  const keys = extra.pickedKeys || state.picks || [];
+  const ans = qq.answer || [];
+
+  $('fbAnswer').innerHTML = `<span class="fb-def">正确答案 <b>${escapeHtml(ans.join('、'))}</b> · ` +
+    escapeHtml(answerTextOf(qq)) + '</span>';
+
+  const missed = ans.filter((k) => !keys.includes(k));
+  const more = keys.filter((k) => !ans.includes(k));
+  if (extra.dunno) {
+    $('fbNote').textContent = '标了「我不会」按答错算 —— 这比瞎蒙更诚实，排期会更早再问你。';
+  } else if (!correct) {
+    const bits = [];
+    if (missed.length) bits.push(`漏选 ${missed.join('、')}`);
+    if (more.length) bits.push(`多选 ${more.join('、')}`);
+    $('fbNote').innerHTML = `你选了 <b>${keys.length ? escapeHtml(keys.join('、')) : '（没选）'}</b>` +
+      (bits.length ? ` —— ${bits.join('，')}` : '') + '。多选题漏选、多选都算错。';
+  } else if (grade === 1) {
+    $('fbNote').innerHTML = state.sessionWrong.has(q.word)
+      ? '<b>本轮你已经答错过这道题</b>，刚看过答案再选对不算真会，所以记「模糊」。'
+      : '答得偏慢，多半是在逐个排除，记「模糊」。';
+  } else {
+    $('fbNote').textContent = '选全了。';
+  }
+
+  // 标出对错：正确项绿、你选错的项红、其余压暗
+  for (const el of document.querySelectorAll('.opt[data-key]')) {
+    const k = el.dataset.key;
+    el.disabled = true;
+    el.classList.remove('picked');
+    el.classList.add(ans.includes(k) ? 'correct' : (keys.includes(k) ? 'wrong' : 'dim'));
+  }
+  const sub = $('mcqSubmit');
+  if (sub) sub.disabled = true;
+  const cnt = $('mcqCount');
+  if (cnt) cnt.textContent = '';
+  fillTip('fb', q.word);
 }
 
 /**
@@ -1505,11 +1819,14 @@ function flashGrade(g) {
   if (g === 0) {
     if (!progress.mistakes.includes(item.word)) {
       progress.mistakes.push(item.word);
-      toast(`已加入错词本：${item.word}`);
+      toast(`已加入${isQuizBook() ? '错题' : '错词'}本：${displayOf(item.word)}`);
     }
   } else if (g === 2) {
     const i = progress.mistakes.indexOf(item.word);
-    if (i >= 0) { progress.mistakes.splice(i, 1); toast(`已移出错词本：${item.word}`); }
+    if (i >= 0) {
+      progress.mistakes.splice(i, 1);
+      toast(`已移出${isQuizBook() ? '错题' : '错词'}本：${displayOf(item.word)}`);
+    }
   }
   flushProgress();
   updateCounters();
@@ -1556,7 +1873,7 @@ function showDone() {
   const s = countAll();
   const d = progress.days[todayKey()] || { n: 0, ok: 0, bad: 0 };
   const total = state.stats.ok + state.stats.bad;
-  const learnedN = learnedWords(state.wb ? state.wb.words.map((w) => w.word) : []).length;
+  const learnedN = learnedWords(scopedWords()).length;
 
   /*
    * 测验板块的空态（2026-11-01 用户报告）。
@@ -1569,8 +1886,8 @@ function showDone() {
    * （boot 改走 setMode 后，全新用户的首屏就是这块。）
    */
   if (state.mode === 'quiz' && learnedN === 0) {
-    $('doneTitle').textContent = '还没有学过的词';
-    $('doneText').textContent = '测验只考学过的词 —— 先去「学习」板块学新词，学完就能来这里测验。';
+    $('doneTitle').textContent = `还没有学过的${learnedN === 0 && isQuizBook() ? '题' : '词'}`;
+    $('doneText').textContent = `测验只考学过的${unitOf()} —— 先去「学习」板块学新${unitOf()}，学完就能来这里测验。`;
     $('doneGrid').hidden = true;
     $('doneMore').hidden = true;
     $('doneBatchQuiz').hidden = true;   // 空态分支提前 return，不走下面的按情境显隐 —— 必须自己藏
@@ -1583,21 +1900,23 @@ function showDone() {
 
   if (state.mode === 'flash') {
     $('doneTitle').textContent = '过完一遍了';
-    $('doneText').textContent = '过词不计成绩、不改排期。要验证记住了没有，去「测验」。';
+    $('doneText').textContent = `过${unitOf()}不计成绩、不改排期。要验证记住了没有，去「测验」。`;
   } else if (total === 0) {
-    $('doneTitle').textContent = s.fresh === 0 && s.due + s.learning === 0 ? '这本词库已经刷完了' : '今天没有到期的任务';
+    const bookName = isQuizBook() ? '本题库' : '本词库';
+    $('doneTitle').textContent = s.fresh === 0 && s.due + s.learning === 0
+      ? `这${bookName}已经刷完了` : '今天没有到期的任务';
     $('doneText').textContent = s.fresh > 0
-      ? `还有 ${s.fresh} 个新词没学。可以调高「每日新词上限」，或去「快速过词」先过一遍。`
-      : '所有词都排到未来的复习计划里了。明天见。';
+      ? `还有 ${s.fresh} 个新${unitOf()}没学。可以调高「每日新${unitOf()}上限」，或去「快速过${unitOf()}」先过一遍。`
+      : `所有${unitOf()}都排到未来的复习计划里了。明天见。`;
   } else {
     const acc = Math.round((state.stats.ok / total) * 100);
     // 一批一批来：明确告诉用户"这是这一批走完了"，而不是"今天全做完了"
     const bs = state.batch?.size || 0;
     if (bs > 0 && total > 0) {
-      $('doneTitle').textContent = `这一批做完了 · ${bs} 个新词`;
+      $('doneTitle').textContent = `这一批做完了 · ${bs} 个新${unitOf()}`;
       const more = s.fresh > 0
-        ? `还剩 ${s.fresh} 个新词。歇一会儿再点「再来一批」，下一批还是 ${Math.min(BATCH_SIZE, s.fresh)} 个。`
-        : '词库里的新词已经学完了。';
+        ? `还剩 ${s.fresh} 个新${unitOf()}。歇一会儿再点「再来一批」，下一批还是 ${Math.min(BATCH_SIZE, s.fresh)} 个。`
+        : `这本${isQuizBook() ? '题库' : '词库'}里的新${unitOf()}已经学完了。`;
       $('doneText').textContent = `本批答 ${total} 题 · 答对 ${state.stats.ok} · 正确率 ${acc}%。${more}`;
     } else {
       $('doneTitle').textContent = '这一轮做完了';
@@ -1620,9 +1939,10 @@ function showDone() {
   const batchN = (state.batchWords || []).filter((w) => getCard(w)).length;
   const inBatchQuiz = state.batchMode === 'batchQuiz';
   $('doneBatchQuiz').hidden = !(batchN > 0 && !inBatchQuiz);
-  $('doneBatchQuiz').textContent = `测验这一批（${batchN} 词）`;
+  $('doneBatchQuiz').textContent = `测验这一批（${batchN} ${unitOf()}）`;
   $('doneDraw').hidden = learnedN === 0;
-  $('doneDraw').textContent = `按熟练度抽一轮（已学 ${learnedN} 词）`;
+  $('doneDraw').textContent = `按熟练度抽一轮（已学 ${learnedN} ${unitOf()}）`;
+  $('doneMistakes').textContent = isQuizBook() ? '只刷错题' : '只刷错词';
 
   updateCounters();
 }
@@ -1663,17 +1983,19 @@ function setMode(mode) {
   // 学习辅助条只在学习板块出现；测验入口只在测验板块出现
   $('learnBar').hidden = board !== 'learn';
   $('quizBar').hidden = board !== 'quiz';
+  updateChapterBar();
+  syncLearnBarLabels();
 
   if (board === 'stats') { renderStats(); return; }
   if (board === 'settings') { renderSettings(); return; }
 
   if (mode === 'browse') {
-    state.browse.order = shuffle(state.wb.words.map((w) => w.word));
+    state.browse.order = shuffle(scopedWords());
     state.browse.i = 0;
     $('grades').hidden = true;
   } else if (mode === 'flash') {
     // 过词：全书随机过一遍，不走额度、不改排期
-    state.queue = shuffle(state.wb.words.map((w) => w.word)).map((w) => ({ word: w, kind: 'flash' }));
+    state.queue = shuffle(scopedWords()).map((w) => ({ word: w, kind: 'flash' }));
     state.idx = 0;
     state.stats = { ok: 0, bad: 0 };
     $('grades').hidden = false;
@@ -1695,12 +2017,12 @@ function setMode(mode) {
 /** 测验板块那两个入口的可用状态与副标题 */
 function updateQuizBar() {
   if (!state.wb) return;
-  const all = state.wb.words.map((w) => w.word);
+  const all = scopedWords();
   const learnedN = learnedWords(all).length;
   const batchN = (state.batchWords || []).filter((w) => getCard(w)).length;
-  $('barDrawHint').textContent = learnedN ? `已学 ${learnedN} 词` : '还没有学过的词';
+  $('barDrawHint').textContent = learnedN ? `已学 ${learnedN} ${unitOf()}` : `还没有学过的${unitOf()}`;
   $('barDraw').disabled = learnedN === 0;
-  $('barBatchHint').textContent = batchN ? `本批已学 ${batchN} 词` : '本批还没学过';
+  $('barBatchHint').textContent = batchN ? `本批已学 ${batchN} ${unitOf()}` : '本批还没学过';
   $('barBatch').disabled = batchN === 0;
 }
 
@@ -1709,7 +2031,7 @@ function updateQuizBar() {
 function breakdown() {
   const today = localDayNum();
   let unlearned = 0, learning = 0, reviewing = 0, mastered = 0;
-  for (const w of state.wb.words) {
+  for (const w of scopedEntries()) {
     const c = getCard(w.word);
     if (!c || (!c.a && c.s === STATE.NEW)) { unlearned++; continue; }
     if (isMastered(c)) { mastered++; continue; }
@@ -1717,7 +2039,7 @@ function breakdown() {
     else reviewing++;                       // 含未到期的复习中
     void today;
   }
-  return { unlearned, learning, reviewing, mastered, total: state.wb.words.length };
+  return { unlearned, learning, reviewing, mastered, total: scopedWords().length };
 }
 
 /** 从 days 记录里算最长连续天数（不额外存字段，避免两个来源打架） */
@@ -1738,8 +2060,11 @@ function renderStats() {
   const s = countAll();
   const d = progress.days[todayKey()] || { n: 0, ok: 0, bad: 0 };
   const allT = progress.types;
-  const totA = QTYPES.reduce((n, t) => n + (allT[t]?.a || 0), 0);
-  const totC = QTYPES.reduce((n, t) => n + (allT[t]?.c || 0), 0);
+  // 题库只有单选/多选；词库是英→中、中→英、拼写
+  const types = isQuizBook() ? QTYPES_QUIZ : QTYPES;
+  const u = unitOf();
+  const totA = types.reduce((n, t) => n + (allT[t]?.a || 0), 0);
+  const totC = types.reduce((n, t) => n + (allT[t]?.c || 0), 0);
   const acc = totA ? Math.round((totC / totA) * 100) : 0;
   const bd = breakdown();
 
@@ -1758,10 +2083,10 @@ function renderStats() {
   const pct = (n) => (bd.total ? (n / bd.total) * 100 : 0);
   $('progressBlock').innerHTML = `
     <div class="pb-head">
-      <div class="pb-big">${Math.round((learnedN / bd.total) * 100)}%<small>已学过 ${learnedN} / ${bd.total} 词</small></div>
-      <div class="pb-big">${totA ? Math.round((s.asked / bd.total) * 100) : 0}%<small>考过 ${s.asked} / ${bd.total} 词</small></div>
-      <div class="pb-big">${Math.round((bd.mastered / bd.total) * 100)}%<small>记住了 ${bd.mastered} / ${bd.total} 词</small></div>
-      <div class="pb-sub">已学过 = 记住了 + 复习中 + 学习中（动过的词）；考过 = 至少答过一次 ·
+      <div class="pb-big">${Math.round((learnedN / bd.total) * 100)}%<small>已学过 ${learnedN} / ${bd.total} ${u}</small></div>
+      <div class="pb-big">${totA ? Math.round((s.asked / bd.total) * 100) : 0}%<small>考过 ${s.asked} / ${bd.total} ${u}</small></div>
+      <div class="pb-big">${Math.round((bd.mastered / bd.total) * 100)}%<small>记住了 ${bd.mastered} / ${bd.total} ${u}</small></div>
+      <div class="pb-sub">已学过 = 记住了 + 复习中 + 学习中（动过的${u}）；考过 = 至少答过一次 ·
         客观正确率 <b>${totA ? acc + '%' : '—'}</b> · 累计答题 <b>${totA}</b> 次 · 学习 <b>${Object.keys(progress.days).length}</b> 天 · 最长连续 <b>${bestStreak()}</b> 天</div>
     </div>
     <div class="pbar">
@@ -1808,7 +2133,7 @@ function renderStats() {
     <div class="stat"><i>累计答对</i><b>${totC}</b></div>
     <div class="stat"><i>累计答错</i><b>${totA - totC}</b></div>
     <div class="stat"><i>客观正确率</i><b>${totA ? acc + '%' : '—'}</b></div>
-    <div class="stat"><i>考过的词</i><b>${s.asked}</b></div>
+    <div class="stat"><i>考过的${u}</i><b>${s.asked}</b></div>
     <div class="stat"><i>记住了</i><b>${s.mastered}</b></div>
     <div class="stat"><i>学习中</i><b>${s.learning}</b></div>
     <div class="stat"><i>今日到期</i><b>${s.due}</b></div>
@@ -1820,7 +2145,7 @@ function renderStats() {
     <div class="stat"><i>最长连续</i><b>${bestStreak()}</b></div>`;
 
   // 题型正确率
-  $('typeRow').innerHTML = QTYPES.map((t) => {
+  $('typeRow').innerHTML = types.map((t) => {
     const st = allT[t] || { a: 0, c: 0, ms: 0 };
     const pct = st.a ? Math.round((st.c / st.a) * 100) : 0;
     const sec = st.a ? (st.ms / st.a / 1000).toFixed(1) : '—';
@@ -1840,7 +2165,7 @@ function renderStats() {
     const s = arr.slice().sort((a, b) => a - b);
     return s[Math.floor((s.length - 1) / 2)];
   };
-  const medRows = QTYPES.map((t) => {
+  const medRows = types.map((t) => {
     const arr = timeBars.filter((x) => x.t === t).map((x) => x.ms);
     const med = medianOf(arr);
     return `<div class="tc-med"><i>${QT_LABEL[t]}</i><b>${med != null ? (med / 1000).toFixed(1) + 's' : '—'}</b><span>中位数 · ${arr.length} 题</span></div>`;
@@ -1866,7 +2191,7 @@ function renderStats() {
   // 未来 14 天到期量
   const tn = localDayNum();
   const buckets = new Array(14).fill(0);
-  for (const w of state.wb.words) {
+  for (const w of scopedEntries()) {
     const c = getCard(w.word);
     if (!c || !c.a && c.s === STATE.NEW) continue;
     const off = c.d - tn;
@@ -1881,9 +2206,10 @@ function renderStats() {
       <span class="fc-d">${i === 0 ? '今' : dayToLabel(i)}</span>
     </div>`).join('');
 
-  // 最该复习的 20 个词（按客观正确率，只统计答过 ≥2 次的）
+  // 最该复习的 20 个（按客观正确率，只统计答过 ≥2 次的）
+  $('weakestTitle').textContent = isQuizBook() ? '最该复习的 20 道题' : '最该复习的 20 个词';
   const weak = [];
-  for (const w of state.wb.words) {
+  for (const w of scopedEntries()) {
     const c = getCard(w.word);
     if (!c || (c.a || 0) < 2) continue;
     weak.push({ word: w.word, def: w.def, a: c.a, c: c.c || 0, acc: (c.c || 0) / c.a, k: c.k || 0 });
@@ -1891,35 +2217,37 @@ function renderStats() {
   weak.sort((x, y) => x.acc - y.acc || y.a - x.a);
   const box = $('weakest');
   if (!weak.length) {
-    box.innerHTML = '<span class="wk-empty">还没有答够 2 次的词。考几轮之后这里会按正确率排出来。</span>';
+    box.innerHTML = `<span class="wk-empty">还没有答够 2 次的${u}。考几轮之后这里会按正确率排出来。</span>`;
   } else {
     box.innerHTML = '';
     for (const it of weak.slice(0, 20)) {
       const b = document.createElement('button');
       b.className = 'wk';
-      b.innerHTML = `<span class="wk-word">${escapeHtml(it.word)}</span>` +
+      const head = isQuizBook() ? displayOf(it.word) : it.word;
+      b.innerHTML = `<span class="wk-word">${escapeHtml(head)}</span>` +
         `<span class="wk-def">${escapeHtml(it.def)}</span>` +
         `<span class="wk-acc">${Math.round(it.acc * 100)}% (${it.c}/${it.a})</span>`;
-      b.title = '点一下听发音';
-      b.onclick = () => speak(it.word);
+      b.title = isQuizBook() ? (questionOf(it.word)?.stem || '') : '点一下听发音';
+      b.onclick = () => { if (!isQuizBook()) speak(it.word); };
       box.appendChild(b);
     }
   }
 
-  // 错词本
+  // 错题本（题库里就是"错题"，不再是"错词"）
+  $('mistakeTitle').textContent = isQuizBook() ? '错题本' : '错词本';
   const valid = progress.mistakes.filter((w) => state.byWord.has(w));
-  $('mistakeCount').textContent = `共 ${valid.length} 个`;
+  $('mistakeCount').textContent = `共 ${valid.length} ${isQuizBook() ? '道' : '个'}`;
   const mbox = $('mistakes');
   if (!valid.length) {
-    mbox.innerHTML = '<span class="mk-empty">还没有错词。测验答错的词会自动进这里。</span>';
+    mbox.innerHTML = `<span class="mk-empty">还没有错${isQuizBook() ? '题' : '词'}。测验答错的${u}会自动进这里。</span>`;
   } else {
     mbox.innerHTML = '';
     for (const w of valid.slice(0, 400)) {
       const b = document.createElement('button');
       b.className = 'mk';
-      b.textContent = w;
-      b.title = state.byWord.get(w)?.def || '';
-      b.onclick = () => speak(w);
+      b.textContent = displayOf(w);
+      b.title = isQuizBook() ? (questionOf(w)?.stem || '') : (state.byWord.get(w)?.def || '');
+      b.onclick = () => { if (!isQuizBook()) speak(w); };
       mbox.appendChild(b);
     }
   }
@@ -1935,6 +2263,7 @@ function renderStats() {
  */
 function renderSettings() {
   const st = progress.settings;
+  $('lblNew').textContent = isQuizBook() ? '每日新题上限' : '每日新词上限';
   $('setNew').value = st.newPerDay;
   $('setReview').value = st.reviewPerDay;
   $('setTypes').value = st.quizTypes;
@@ -1963,10 +2292,11 @@ function renderSettings() {
       实测会折成两行且断在词中间。拆开后每段都短，链接整体仍指向完整地址。
     -->
     <div class="about-row"><span>项目地址</span><b><a href="https://github.com/dboycht/cet-vocab-trainer" target="_blank" rel="noopener">github.com/dboycht<br>/cet-vocab-trainer</a></b></div>
-    <div class="about-row"><span>词库</span><b>${wb ? `${wb.name} · ${wb.words.length} 词` : '—'}</b></div>
-    <div class="about-row"><span>词库来源</span><b>${wb?.source || '—'}</b></div>
+    <div class="about-row"><span>当前书</span><b>${wb ? `${wb.name} · ${wb.words.length} ${unitOf()}` : '—'}</b></div>
+    <div class="about-row"><span>类型</span><b>${isQuizBook() ? '题库（选择题）' : '词库'}</b></div>
+    <div class="about-row"><span>来源</span><b>${wb?.source || '—'}</b></div>
     <div class="about-row"><span>已装词库</span><b>${bookList.length} 本（内置 ${builtinN} · 导入 ${importedN}），各自独立记录</b></div>
-    <div class="about-row"><span>助记</span><b>${state.tips.size} / ${wb?.words.length ?? 0} 条</b></div>
+    ${isQuizBook() ? '' : `<div class="about-row"><span>助记</span><b>${state.tips.size} / ${wb?.words.length ?? 0} 条</b></div>`}
     <div class="about-row"><span>学习记录</span><b>${cards} 张卡 · ${days} 天${firstUse !== '—' ? `（最早 ${firstUse}）` : ''}</b></div>
     <div class="about-row"><span>许可</span><b>CC BY-NC 4.0</b></div>
     <p class="muted small">
@@ -2061,7 +2391,8 @@ function wireEvents() {
 
   $('options').addEventListener('click', (e) => {
     const b = e.target.closest('.opt');
-    if (b && !b.disabled) submitChoice(Number(b.dataset.i));
+    // 题库选项由 renderQuizOptions 各自挂监听（多选要点、单选即判），这里只管词库
+    if (b && !b.disabled && b.dataset.i !== undefined) submitChoice(Number(b.dataset.i));
   });
 
   $('spellSubmit').addEventListener('click', submitSpell);
@@ -2109,6 +2440,20 @@ function wireEvents() {
   $('barDraw').addEventListener('click', quizByProficiency);
   $('barBatch').addEventListener('click', quizCurrentBatch);
 
+  // 题库：切章节 = 换抽题池（按新范围重建队列；统计/设置页只重画不动队列）
+  const chapSel = $('chapterSel');
+  if (chapSel) {
+    chapSel.addEventListener('change', (e) => {
+      state.chapterFilter = e.target.value;
+      const board = boardOf(state.mode);
+      if (board === 'stats') { renderStats(); return; }
+      if (board === 'settings') { renderSettings(); return; }
+      setMode(board === 'learn' ? 'learn' : 'quiz');
+      updateChapterBar();
+      toast(state.chapterFilter ? `只刷「${state.chapterFilter}」` : '已回到全部章节');
+    });
+  }
+
   $('doneMore').addEventListener('click', () => {
     // 「再来一批/再来一轮」跟着当前板块走，不要固定回测验
     const m = boardOf(state.mode);
@@ -2131,7 +2476,7 @@ function wireEvents() {
   $('doneBatchQuiz').addEventListener('click', quizCurrentBatch);
   $('doneDraw').addEventListener('click', quizByProficiency);
   $('doneMistakes').addEventListener('click', () => {
-    if (!progress.mistakes.length) { toast('错词本是空的'); return; }
+    if (!progress.mistakes.length) { toast(isQuizBook() ? '错题本是空的' : '错词本是空的'); return; }
     state.mode = 'quiz';
     for (const b of document.querySelectorAll('.mode-btn')) {
       b.setAttribute('aria-selected', String(b.dataset.mode === 'quiz'));
@@ -2266,7 +2611,7 @@ function onKey(e) {
     if (state.mode === 'flash' || state.mode === 'browse') { flashReveal(); return; }
     return;                                                    // 测验答题中：必须选一个
   }
-  if (k === 's' || k === 'S') { speak(state.byWord.get(currentItem()?.word)?.word || ''); return; }
+  if (k === 's' || k === 'S') { if (!isQuizBook()) speak(state.byWord.get(currentItem()?.word)?.word || ''); return; }
 
   if (state.mode === 'browse') {
     if (k === 'ArrowRight') { moveBrowse(1); return; }
@@ -2280,6 +2625,18 @@ function onKey(e) {
 
   // 测验
   if (k === '0') { e.preventDefault(); submitDunno(); return; }
+  if (state.phase === 'asking' && state.question && state.question.q) {
+    // 题库：1~4 / A~D 选（多选是勾选），Enter 提交多选
+    if (state.question.type === 'multi' && k === 'Enter') { e.preventDefault(); submitPicks(); return; }
+    const idx = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3, A: 0, B: 1, C: 2, D: 3 }[k];
+    const opt = idx === undefined ? null : state.question.q.options[idx];
+    if (opt) {
+      e.preventDefault();
+      if (state.question.type === 'multi') togglePick(opt.k);
+      else submitChoiceKey(opt.k);
+    }
+    return;
+  }
   if (state.phase === 'asking' && state.question && state.question.type !== 'spell') {
     const map = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3, A: 0, B: 1, C: 2, D: 3 };
     if (k in map && map[k] < (state.question.options?.length || 0)) { e.preventDefault(); submitChoice(map[k]); }
@@ -2381,10 +2738,14 @@ async function restoreBackupV2(data) {
   // ③ 导入词库本体（注册表随之重建：内置来自 manifest，导入来自备份）
   const restoredImported = [];
   for (const doc of data.importedBooks || []) {
-    if (!doc || !doc.id || !Array.isArray(doc.words)) continue;
+    if (!doc || !doc.id) continue;
+    const isQuiz = doc.kind === 'quiz' && Array.isArray(doc.questions) && doc.questions.length;
+    if (!isQuiz && !(Array.isArray(doc.words) && doc.words.length)) continue;
     await saveImportedBook(doc);
     restoredImported.push({
-      id: doc.id, name: doc.name || doc.id, count: doc.words.length,
+      id: doc.id, name: doc.name || doc.id,
+      count: isQuiz ? doc.questions.length : doc.words.length,
+      kind: isQuiz ? 'quiz' : undefined,
       source: 'imported', addedAt: doc.importedAt || null,
     });
   }
@@ -2634,7 +2995,7 @@ function installDebugHandle() {
     booksInfo: () => ({
       current: state.wbId,
       list: bookList.map((b) => ({
-        id: b.id, name: b.name, count: b.count, source: b.source,
+        id: b.id, name: b.name, count: b.count, source: b.source, kind: b.kind || 'vocab',
         current: b.id === state.wbId, ...bookProgressMeta(b.id),
       })),
     }),
@@ -2662,6 +3023,18 @@ function installDebugHandle() {
     restoreTips: (w, tip) => { if (tip) state.tips.set(w, tip); renderCard(); return state.tips.size; },
     masteredCount: () => countAll().mastered,
     isMastered: (w) => isMastered(getCard(w)),
+    /* ---- 题库（2.0.1）只读句柄 ---- */
+    isQuiz: () => isQuizBook(),
+    quizInfo: () => ({
+      kind: state.wb?.kind || 'vocab',
+      count: state.wb?.questions?.length || 0,
+      chapter: state.chapterFilter,
+      chapters: chapterListOf(),
+      question: questionOf(currentItem()?.word) || null,
+      picks: state.picks.slice(),
+    }),
+    /** 队列里每道题属于哪一章（门禁断言"章节筛选真的生效"用） */
+    queueChapters: () => state.queue.map((x) => questionOf(x.word)?.chapter || ''),
     buildQuestion: (w, t) => {
       const q = buildQuestion(w, t);
       return q ? { type: q.type, word: q.word, options: q.options, answerIndex: q.answerIndex } : null;
@@ -2712,8 +3085,15 @@ async function activateBook(id) {
   if (!entry) return false;
   let wb = null;
   if (entry.source === 'imported') {
-    wb = await getImportedBook(id);
-    if (!wb || !Array.isArray(wb.words) || !wb.words.length) return false;
+    const doc = await getImportedBook(id);
+    if (!doc) return false;
+    if (doc.kind === 'quiz') {
+      if (!Array.isArray(doc.questions) || !doc.questions.length) return false;
+      wb = quizDocToWb(doc);
+    } else {
+      if (!Array.isArray(doc.words) || !doc.words.length) return false;
+      wb = doc;
+    }
   } else {
     // 词库路径**相对页面**取（`./` 前缀）：桌面宿主与安卓壳的挂载点不同（见 server.mjs 注释）
     wb = await (await fetch(`./wordbooks/${entry.file}`)).json();
@@ -2722,6 +3102,10 @@ async function activateBook(id) {
   setCurrentBook(id);
   state.wb = wb;
   state.byWord = new Map(wb.words.map((w) => [w.word, w]));
+  // 题库：题目本体另建索引；换书时清空，不能把上一本的题带进来
+  state.qById = new Map((wb.questions || []).map((q) => [q.id, q]));
+  state.chapterFilter = '';
+  state.picks = [];
 
   // 助记技巧是内置书**可选**的独立文件；导入书没有（优雅降级，不硬编）
   state.tips = new Map();
@@ -2745,9 +3129,17 @@ async function activateBook(id) {
   state.stats = { ok: 0, bad: 0 }; state.done = false;
 
   const count = wb.words.length;
-  $('wbName').textContent = `${wb.name} · ${count} 词`;
+  $('wbName').textContent = `${wb.name} · ${count} ${unitOf()}`;
   $('footInfo').textContent = `来源：${wb.source || '—'} · 进度存在本机` +
     (state.tips.size ? ` · 助记 ${state.tips.size}/${count}` : '');
+  // 换书后章节筛选条/辅助条文案要立刻跟着换 ——
+  // 从设置页切书时 setMode 不会被调用（那里只重画面板），漏了这句
+  // 题库的「章节」下拉会跟着词库一起留在屏幕上（门禁抓到过）。
+  updateChapterBar();
+  syncLearnBarLabels();
+  // 背景水印是按书来的：题库里还印着「六级词汇」就露馅了
+  const wm = document.querySelector('.bg-watermark');
+  if (wm) wm.textContent = isQuizBook() ? '题库 · 客观判分' : '大学英语六级词汇 · 乱序';
   return true;
 }
 
@@ -2832,6 +3224,163 @@ function parseWordListText(text) {
   return { entries, skipped, dup };
 }
 
+/* ---------------- 题库导入（JSON） ---------------- */
+/*
+ * 题库 JSON 与词库 JSON 是**两种**格式，靠字段区分：
+ *   题库一定有 questions 数组（或 kind:"quiz"），每道题有 stem + options + answer。
+ *
+ * 最小形态（也是本项目内置示例的样子）：
+ *   {
+ *     "kind": "quiz",
+ *     "name": "中国近现代史纲要 · 章节测验",
+ *     "questions": [
+ *       { "chapter": "导言测验", "no": 1, "type": "single",
+ *         "stem": "中国近现代史，是指（）年以来的中国历史。",
+ *         "options": [{ "k": "A", "t": "1840" }, { "k": "B", "t": "1841" }],
+ *         "answer": ["A"] }
+ *     ]
+ *   }
+ *
+ * 兼容宽松写法（手写题库常见）：选项可以只给字符串数组（按 A/B/C/D 自动配字母，
+ * 若字符串自带「A、」前缀则用它的字母）；answer 可写 "A" / "AB" / ["A","B"]；
+ * type 可写 单选/多选/single/multi，缺失时按答案个数推断。
+ */
+const OPTION_PREFIX = /^\s*([A-Z])\s*[、.．)）:：]\s*/;
+
+function isQuizPayload(obj) {
+  if (!obj) return false;
+  if (typeof obj === 'object' && !Array.isArray(obj) && obj.kind === 'quiz') return true;
+  if (obj && typeof obj === 'object' && !Array.isArray(obj) && Array.isArray(obj.questions)) return true;
+  // 顶层数组：只要第一项带 options 就按题库认（词库数组没有这个字段）
+  if (Array.isArray(obj) && obj.length && obj[0] && typeof obj[0] === 'object' && obj[0].options) return true;
+  return false;
+}
+
+function normOptions(raw) {
+  const out = [];
+  const push = (k, t) => {
+    const text = String(t ?? '').trim();
+    if (!text) return;
+    out.push({ k: String(k).trim().toUpperCase(), t: text });
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((it, i) => {
+      const fallback = String.fromCharCode(65 + i);
+      if (it && typeof it === 'object') {
+        const k = it.k || it.key || it.letter || it.label || fallback;
+        const t = it.t ?? it.text ?? it.value ?? it.label ?? '';
+        push(k, t);
+      } else {
+        const s = String(it).trim();
+        const m = s.match(OPTION_PREFIX);
+        if (m) push(m[1], s.replace(OPTION_PREFIX, ''));
+        else push(fallback, s);
+      }
+    });
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, t] of Object.entries(raw)) push(k, t);
+  }
+  return out;
+}
+
+function normAnswer(raw) {
+  if (raw == null) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(/[\s,，、/|;；]+/);
+  const keys = [];
+  for (const it of arr) {
+    if (it == null) continue;
+    if (typeof it === 'number') { keys.push(String.fromCharCode(65 + it)); continue; }
+    const s = String(it).trim().toUpperCase();
+    if (!s) continue;
+    if (/^[A-H]$/.test(s)) keys.push(s);
+    else if (/^[A-H]+$/.test(s)) keys.push(...s.split(''));   // "AB"
+    else {
+      // 源数据写成「A、1840」这种整条：取开头的字母
+      const m = s.match(/^([A-H])/);
+      if (m) keys.push(m[1]);
+    }
+  }
+  return [...new Set(keys)].sort();
+}
+
+function normQuizType(raw, answer) {
+  const s = String(raw || '').toLowerCase();
+  if (/multi|多选|多项/.test(s)) return 'multi';
+  if (/single|单选|单项|判断/.test(s)) return 'single';
+  return answer.length > 1 ? 'multi' : 'single';
+}
+
+function parseQuizJson(obj) {
+  const arr = Array.isArray(obj) ? obj : obj.questions;
+  if (!Array.isArray(arr)) return null;
+  const questions = [], skipped = [];
+  const seen = new Set();
+  let dup = 0;
+  let seq = 0;
+  for (const it of arr) {
+    if (!it || typeof it !== 'object') { skipped.push('一条题目不是对象'); continue; }
+    seq++;
+    const stem = String(it.stem || it.question || it.q || it.title || '').trim();
+    const options = normOptions(it.options || it.choices || it.opts);
+    const answer = normAnswer(it.answer ?? it.answers ?? it.correct ?? it.keys);
+    if (!stem || options.length < 2 || !answer.length) {
+      skipped.push(`第 ${seq} 题缺题干 / 选项不足 2 个 / 没有答案`);
+      continue;
+    }
+    const keys = options.map((o) => o.k);
+    const bad = answer.filter((k) => !keys.includes(k));
+    if (bad.length) {
+      skipped.push(`第 ${seq} 题答案 ${bad.join('/')} 不在选项 ${keys.join('/')} 里`);
+      continue;
+    }
+    // 去重按「章节 + 题干」：同一道题在两个章节各考一次是真实的（源题库就有），
+    // 只要章节不同就都留着；完全同章同题的重复才丢。
+    const chapter = String(it.chapter || it.section || it.chapterName || '').trim();
+    const key = `${chapter}\u0000${stem.replace(/\s+/g, '')}`;
+    if (seen.has(key)) { dup++; continue; }
+    seen.add(key);
+    const no = Number(it.no ?? it.num ?? it.index ?? seq) || seq;
+    questions.push({
+      id: `q${String(questions.length + 1).padStart(3, '0')}`,
+      no,
+      chapter,
+      type: normQuizType(it.type, answer),
+      stem,
+      options,
+      answer,
+    });
+  }
+  return { questions, skipped, dup };
+}
+
+/** 题库入库：和词库走同一条注册/存储/切换链路，只是形状不同 */
+async function importQuizBook(payload, nameHint, srcLabel = 'JSON') {
+  const parsed = parseQuizJson(payload);
+  if (!parsed || parsed.questions.length < IMPORT_MIN_WORDS) {
+    const why = parsed && parsed.skipped.length ? `；问题示例：${parsed.skipped[0]}` : '';
+    toast(`导入被拒收：有效题目不足 ${IMPORT_MIN_WORDS} 道${why}`);
+    return false;
+  }
+  const id = `imp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const name = (nameHint || payload.name || '').trim().slice(0, 40) ||
+    `我的题库 ${new Date().toLocaleDateString('zh-CN')}`;
+  const doc = {
+    id, name, kind: 'quiz', source: payload.source || srcLabel,
+    count: parsed.questions.length, questions: parsed.questions,
+    importedAt: new Date().toISOString(), format: 3,
+  };
+  await saveImportedBook(doc);
+  bookList.push({ id, name, count: doc.count, kind: 'quiz', source: 'imported', addedAt: doc.importedAt });
+  saveRegistry();
+  const bits = [`已导入题库「${name}」：${doc.count} 题`];
+  if (parsed.dup) bits.push(`去重 ${parsed.dup}`);
+  if (parsed.skipped.length) bits.push(`跳过 ${parsed.skipped.length} 道`);
+  toast(bits.join(' · '));
+  renderBooks();
+  await switchToBook(id);
+  return true;
+}
+
 function parseWordbookJson(obj) {
   let arr = null;
   if (Array.isArray(obj)) arr = obj;
@@ -2871,6 +3420,10 @@ async function importWordbook(payload, nameHint) {
     if (t.startsWith('{') || t.startsWith('[')) {
       try {
         const obj = JSON.parse(t);
+        // 题库 JSON 与词库 JSON 分流（判据见 isQuizPayload）
+        if (isQuizPayload(obj)) {
+          return await importQuizBook(obj, nameHint, obj && obj.source ? obj.source : 'JSON');
+        }
         parsed = parseWordbookJson(obj);
         srcLabel = 'JSON';
         if (obj && typeof obj.name === 'string' && !nameHint) nameHint = obj.name;
@@ -2879,6 +3432,9 @@ async function importWordbook(payload, nameHint) {
     }
     if (!parsed) { parsed = parseWordListText(t); srcLabel = srcLabel || '词表'; }
   } else if (payload && typeof payload === 'object') {
+    if (isQuizPayload(payload)) {
+      return await importQuizBook(payload, nameHint, payload.source || 'JSON');
+    }
     parsed = parseWordbookJson(payload);
     srcLabel = 'JSON';
     if (payload && typeof payload.source === 'string') srcLabel = payload.source;
@@ -2940,7 +3496,8 @@ function renderBooks() {
         <span class="bk-name">${escapeHtml(b.name)}</span>
         ${isCur ? '<span class="bk-tag">当前</span>' : ''}
         ${b.source === 'imported' ? '' : '<span class="bk-tag built-in">内置</span>'}
-        <span class="bk-meta">${b.count} 词 · 已学 ${meta.cards} · 记住 ${meta.mastered} · ${meta.days} 天</span>
+        ${b.kind === 'quiz' ? '<span class="bk-tag quiz">题库</span>' : ''}
+        <span class="bk-meta">${b.count} ${b.kind === 'quiz' ? '题' : '词'} · 已学 ${meta.cards} · 记住 ${meta.mastered} · ${meta.days} 天</span>
       </div>
       <div class="bk-actions">
         ${isCur ? '' : '<button class="btn" data-act="use">使用</button>'}
@@ -2998,7 +3555,7 @@ function renameBook(id, newName) {
   const doc = importedCache.get(id);
   if (doc) { doc.name = v; saveImportedBook(doc); }
   if (state.wbId === id) {
-    $('wbName').textContent = `${state.wb.name} · ${state.wb.words.length} 词`;
+    $('wbName').textContent = `${state.wb.name} · ${state.wb.words.length} ${unitOf()}`;
   }
   renderBooks();
   toast(`已重命名为「${v}」`);
@@ -3010,7 +3567,7 @@ async function deleteBook(id) {
   const meta = bookProgressMeta(id);
   const ok = await askConfirm({
     title: `删除「${entry.name}」？`,
-    body: `将删除这本 ${entry.count} 词的导入词库` +
+    body: `将删除这本 ${entry.count} ${entry.kind === 'quiz' ? '道题的题库' : '词的词库'}` +
       (meta.cards ? `，以及它的全部学习记录（${meta.cards} 张卡 · ${meta.days} 天）` : '（它还没有学习记录）') +
       '。内置词库不受影响，删除无法撤销。',
     okText: '删除词库',

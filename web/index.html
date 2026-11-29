@@ -54,6 +54,12 @@
       <button class="sub-btn" data-submode="new">回到学新词<small>主线</small></button>
     </div>
 
+    <!-- 题库（2.0.1）：按章节筛题。只在题库书里出现，词库书完全不受影响 -->
+    <div class="subbar quiz-chapters" id="chapterBar" hidden>
+      <span class="subbar-label">章节</span>
+      <select id="chapterSel" aria-label="按章节筛题"></select>
+    </div>
+
     <aside class="rail" id="rail" aria-hidden="true">
       <div class="rail-track"><div class="rail-fill" id="railFill"></div></div>
       <span class="rail-label" id="railLabel">0 / 0</span>
@@ -203,10 +209,10 @@
       <h3 class="panel-sub">未来 14 天到期量</h3>
       <div class="forecast" id="forecast"></div>
 
-      <h3 class="panel-sub">最该复习的 20 个词 <span class="muted">按客观正确率排，不按感觉</span></h3>
+      <h3 class="panel-sub"><span id="weakestTitle">最该复习的 20 个词</span> <span class="muted">按客观正确率排，不按感觉</span></h3>
       <div class="weakest" id="weakest"></div>
 
-      <h3 class="panel-sub">错词本 <span class="muted" id="mistakeCount"></span></h3>
+      <h3 class="panel-sub"><span id="mistakeTitle">错词本</span> <span class="muted" id="mistakeCount"></span></h3>
       <div class="mistakes" id="mistakes"></div>
     </div>
   </main>
@@ -218,8 +224,8 @@
 
       <h3 class="panel-sub">学习节奏</h3>
       <div class="settings">
-        <label>每日新词上限 <input type="number" id="setNew" min="0" max="200" step="5"></label>
-        <label>每日复习上限 <input type="number" id="setReview" min="0" max="1000" step="20"></label>
+        <label><span id="lblNew">每日新词上限</span> <input type="number" id="setNew" min="0" max="200" step="5"></label>
+        <label><span id="lblReview">每日复习上限</span> <input type="number" id="setReview" min="0" max="1000" step="20"></label>
         <label>答对后的记忆停顿
           <select id="setMemorize">
             <option value="0">手动（我自己按空格）</option>

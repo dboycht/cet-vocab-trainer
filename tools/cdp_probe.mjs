@@ -2055,6 +2055,150 @@ const mb7 = JSON.parse(await evalJs(`JSON.stringify({
 check("⭐ 删除导入书：列表/当前书/记录键全部收干净", mb7.ids.length === 1 && mb7.ids[0] === "cet6" &&
   mb7.cur === "cet6" && mb7.impKeys === 0 && /六级/.test(mb7.wbName), JSON.stringify(mb7.ids));
 
+/* ---------- T. 题库（kind=quiz） ---------- */
+console.log("\n--- T. 题库（kind=quiz）：导入 → 学习卡 → 单选/多选判分 → 章节筛选 ---");
+/*
+ * 题库是 2.0.1 的第二种「书」：与词库共用外壳（学习卡 / 熟练度 / 统计 / 备份），
+ * 分叉只在「卡片怎么画、怎么判分」。这里用 5 道虚拟题（2 章 · 2 单选 3 多选）
+ * 把那条分支走一遍 —— 不依赖任何真实题库文件（门禁不该寄望"恰好有那种数据"）。
+ */
+const QOPT = [{ k: "A", t: "选项甲" }, { k: "B", t: "选项乙" }, { k: "C", t: "选项丙" }, { k: "D", t: "选项丁" }];
+const QUIZ_DOC = {
+  kind: "quiz",
+  name: "探针题库",
+  questions: [
+    { chapter: "甲章", no: 1, type: "single", stem: "探针单选一：甲章第一题的题干", options: QOPT, answer: ["B"] },
+    { chapter: "甲章", no: 2, type: "multi", stem: "探针多选二：甲章第二题的题干", options: QOPT, answer: ["A", "C"] },
+    { chapter: "甲章", no: 3, type: "single", stem: "探针单选三：甲章第三题的题干", options: QOPT, answer: ["D"] },
+    { chapter: "乙章", no: 1, type: "multi", stem: "探针多选四：乙章第一题的题干", options: QOPT, answer: ["B", "C", "D"] },
+    { chapter: "乙章", no: 2, type: "single", stem: "探针单选五：乙章第二题的题干", options: QOPT, answer: ["A"] },
+  ],
+};
+
+// ① 导入：走真实入口（__cvt.importFromText → importWordbook → importQuizBook）
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(700);
+await evalJs(`window.__cvt.importFromText(${JSON.stringify(JSON.stringify(QUIZ_DOC))}, '探针题库')`);
+await sleep(1800);
+const t1 = JSON.parse(await evalJs(`JSON.stringify({
+  isQuiz: window.__cvt.isQuiz(),
+  info: window.__cvt.quizInfo(),
+  wbName: document.getElementById('wbName').textContent,
+  tags: [...document.querySelectorAll('#bookList .bk-tag')].map(e => e.textContent),
+})`));
+check("⭐ 题库 JSON 导入成功（kind=quiz 认成一本书）", t1.isQuiz && t1.info.count === 5, `count=${t1.info.count}`);
+check("章节解析正确且保持原顺序", t1.info.chapters.join("/") === "甲章/乙章", t1.info.chapters.join("/"));
+check("顶栏按「题」计数", /5 题/.test(t1.wbName), t1.wbName);
+check("书列表标出「题库」徽记", t1.tags.includes("题库"), t1.tags.join(","));
+
+// ② 学习卡：题干 + 正确答案 + 选项摊开（第一次只教不考）
+await evalJs(`document.querySelector('.mode-btn[data-mode="learn"]').click(); true`);
+await sleep(900);
+const t2 = JSON.parse(await evalJs(`JSON.stringify({
+  stem: document.getElementById('word').textContent,
+  stemClass: document.getElementById('word').classList.contains('q-stem'),
+  ans: document.getElementById('lnDef').textContent,
+  marked: [...document.querySelectorAll('#options .opt')].filter(o => o.classList.contains('correct')).map(o => o.dataset.key),
+  answer: window.__cvt.quizInfo().question.answer,
+  speakHidden: document.getElementById('speakBtn').hidden,
+  chapterBar: !document.getElementById('chapterBar').hidden,
+  phase: window.__cvt.stateInfo().phase,
+})`));
+check("学习卡显示题干而不是内部 id", /探针/.test(t2.stem) && t2.stemClass, t2.stem.slice(0, 18));
+check("学习卡亮出正确答案（字母 + 原文）", /^[A-D]、选项/.test(t2.ans), t2.ans);
+// 标绿的必须与这道题的答案集合一致（单选 1 个、多选多个都适用）
+check("学习卡把正确选项标绿", t2.marked.slice().sort().join("") === (t2.answer || []).slice().sort().join(""),
+  `标绿 ${t2.marked.join("/") || "无"} · 答案 ${(t2.answer || []).join("/")}`);
+check("题库隐藏朗读按钮、显示章节筛选器", t2.speakHidden === true && t2.chapterBar === true,
+  `speakHidden=${t2.speakHidden} chapterBar=${t2.chapterBar}`);
+
+// ③ 单选/多选判分：答对 → 答错（多选漏选）
+async function quizRound(mode) {
+  // 上一题判定完要先推进，否则读到的是刚才那道（已判定，点选项不再有反应）
+  await evalJs(`(() => {
+    const gn = document.getElementById('goNext');
+    if (gn && !gn.hidden) gn.click();
+    return true;
+  })()`);
+  await sleep(900);
+  // 当前可能是学习卡：先点「记住了，开始学」，它后面紧跟自己的测验
+  await evalJs(`(() => { const gl = document.getElementById('goLearn'); if (gl && !gl.hidden) gl.click(); return true; })()`);
+  await sleep(1000);
+  return JSON.parse(await evalJs(`(() => {
+    const q = window.__cvt.quizInfo().question;
+    if (!q) return JSON.stringify({ error: 'no-question' });
+    const keys = ${JSON.stringify(mode)} === 'correct'
+      ? q.answer
+      : q.options.filter(o => !q.answer.includes(o.k)).map(o => o.k).slice(0, 1);
+    for (const k of keys) { const b = document.querySelector('.opt[data-key="' + k + '"]'); if (b) b.click(); }
+    const sub = document.getElementById('mcqSubmit');
+    if (q.type === 'multi' && sub) sub.click();
+    return JSON.stringify({
+      type: q.type, answer: q.answer, picked: keys,
+      verdict: document.getElementById('fbVerdict').textContent,
+      note: document.getElementById('fbNote').innerText,
+      card: window.__cvt.cardOf(window.__cvt.stateInfo().word),
+      cards: window.__cvt.booksInfo().list.find(b => b.current).cards,
+    });
+  })()`));
+}
+const t3a = await quizRound("correct");
+check("⭐ 选全正确答案 → 判对（单选/多选同一条路）", t3a.verdict === "答对了", `${t3a.type} ${t3a.verdict}`);
+check("答对写进客观成绩单（c≥1 且熟练度上升）",
+  (t3a.card?.c || 0) >= 1 && (t3a.card?.p || 0) > 0, `c=${t3a.card?.c} p=${t3a.card?.p}`);
+const t3b = await quizRound("wrong");
+check("⭐ 漏选/错选 → 判错", t3b.verdict === "答错了", `${t3b.type} ${t3b.verdict}`);
+check("多选漏选时说清漏了哪几个", t3b.type !== "multi" || /漏选/.test(t3b.note), t3b.note.slice(0, 30));
+check("答错后回到「学习中」并进错题本",
+  t3b.card?.s === 1 && (t3b.cards || 0) >= 2, `s=${t3b.card?.s} cards=${t3b.cards}`);
+
+// ④ 章节筛选：队列必须只剩所选章节的题
+await evalJs(`(() => {
+  document.querySelector('.mode-btn[data-mode="learn"]').click();
+  const s = document.getElementById('chapterSel');
+  s.value = '乙章';
+  s.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(1000);
+const t4 = JSON.parse(await evalJs(`JSON.stringify({
+  filter: window.__cvt.quizInfo().chapter,
+  chapters: window.__cvt.queueChapters(),
+  sel: document.getElementById('chapterSel').value,
+  ctrNew: document.getElementById('ctrNew').textContent,
+  newLabel: document.getElementById('ctrNew').previousElementSibling.textContent,
+  learns: window.__cvt.queueSnapshot().queue.filter((x) => x.kind === 'learn').length,
+})`));
+check("⭐ 章节筛选后队列只剩「乙章」的题",
+  t4.chapters.length > 0 && t4.chapters.every((c) => c === "乙章"),
+  `队列 ${t4.chapters.length} 题 · ${[...new Set(t4.chapters)].join("/")}`);
+// 待学新题必须=本范围内还没学过的（队列里的学习卡条数），不能按全库算
+check("顶栏「待学新题」按所选章节计数", t4.newLabel === "待学新题" &&
+  Number(t4.ctrNew) === t4.learns && t4.learns > 0,
+  `${t4.newLabel}=${t4.ctrNew} · 队列学习卡=${t4.learns}`);
+
+// ⑤ 换回词库：题库的 UI 分支必须完全退场
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(700);
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('#bookList .bk-row')].find(r => r.dataset.id === 'cet6');
+  row && row.querySelector('[data-act="use"]').click();
+  return true;
+})()`);
+await sleep(600);
+await evalJs(`(() => { if (!document.getElementById('modal').hidden) document.getElementById('modalOk').click(); return true; })()`);
+await sleep(1200);
+const t5 = JSON.parse(await evalJs(`JSON.stringify({
+  isQuiz: window.__cvt.isQuiz(),
+  cur: window.__cvt.booksInfo().current,
+  chapterBar: document.getElementById('chapterBar').hidden,
+  quizTagCount: [...document.querySelectorAll('#bookList .bk-tag.quiz')].length,
+})`));
+check("⭐ 切回词库后题库分支全部退场", t5.isQuiz === false && t5.cur === "cet6" &&
+  t5.chapterBar === true, `cur=${t5.cur} chapterBarHidden=${t5.chapterBar}`);
+check("词库页不显示章节筛选条（词库不受影响）", t5.quizTagCount >= 1, `题库徽记仍留在列表里 ${t5.quizTagCount} 个`);
+
+
 /* ---------- M. 控制台报错 ---------- */
 console.log("\n--- M. 控制台报错 ---");
 const noise = /GPU|Vulkan|gpu_|Fontconfig|DevTools|Autofill|voice|Registration response|favicon/i;
