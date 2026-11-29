@@ -57,7 +57,7 @@ const EASE_MIN = 1.3, EASE_MAX = 2.8;
  * package.json 不在其中，fetch 必然 404。所以这里留一份副本，
  * 由人负责与 package.json 同步（`npm run verify` 的门禁会比对，见 check_launcher）。
  */
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 
 const STATE = { NEW: 0, LEARNING: 1, REVIEW: 2 };
 const STATE_LABEL = { 0: '新词', 1: '学习中', 2: '复习中' };
@@ -770,7 +770,8 @@ const state = {
   wbId: null, wb: null, byWord: new Map(),
   qById: new Map(),           // 题库：题目 id → { stem, options, answer, chapter, no, type }
   chapterFilter: '',          // 题库：'' = 全部章节，否则只刷这一章
-  picks: [],                  // 多选题当前勾选（选项 key 数组）
+  picks: [],                  // 多选题当前勾选（**显示字母**数组，见 makeQuizView）
+  quizView: null,             // 题库：本次呈现的选项视图（显示字母 ↔ 源字母映射）
   tips: new Map(),            // 首词 → { kind, tip }；词库与助记分开存（重新提取词库不会冲掉助记）
   mode: 'quiz',
   queue: [], idx: 0,
@@ -817,6 +818,44 @@ function answerTextOf(q) {
     return o ? `${k}、${o.t}` : k;
   });
   return texts.join('；');
+}
+
+/**
+ * 题库选项的一次「呈现」：**每次摊到屏幕上重抽顺序**，再按显示顺序重标 A、B、C…
+ *
+ * 为什么：顺序固定 ⇒ 记住的是「答案在 C」这个位置，而不是内容 —— 词库题
+ * buildQuestion() 一直在 shuffle，题库当初漏了这条。
+ *
+ * 三条纪律：
+ *   1. 判分只认内容：`answer` 存**显示字母**，`sourceAnswer` 留源字母备查；
+ *   2. **不回写** state.qById —— 写回就退化成「打乱一次、之后永久固定」；
+ *   3. 同一次呈现内，题干区 / 选项区 / 反馈区只从这一个 view 取字母。
+ */
+function makeQuizView(q) {
+  if (!q) return null;
+  // 打乱后按新下标重标字母，支持 A–H（题库可能有五个以上选项，别写死 4 个）
+  const options = shuffle(q.options || []).map((o, i) => ({
+    k: String.fromCharCode(65 + i),
+    src: o.k,
+    t: o.t,
+  }));
+  const disp = new Map(options.map((o) => [o.src, o.k]));
+  return {
+    stem: q.stem, type: q.type, chapter: q.chapter, no: q.no,
+    options,
+    answer: (q.answer || []).map((k) => disp.get(k)).filter(Boolean),
+    sourceAnswer: (q.answer || []).slice(),
+    sourceOptions: (q.options || []).map((o) => ({ k: o.k, t: o.t })),
+  };
+}
+
+/** 视图上的正确选项文本：`A、1840`；多选 `A、B`（字母是**屏幕上**那一套） */
+function answerTextOfView(view) {
+  if (!view) return '';
+  return (view.answer || []).map((k) => {
+    const o = (view.options || []).find((x) => x.k === k);
+    return o ? `${k}、${o.t}` : k;
+  }).join('；');
 }
 
 /** 题库文档 → 运行态书。引擎只认 words（键 + 一条可展示的 def），题目本体挂 questions */
@@ -1112,6 +1151,9 @@ function renderCard() {
 
   // 题库：卡面是题干（可能很长，给 .q-stem 降字号并允许折行）
   const quizQ = isQuizBook() ? questionOf(item.word) : null;
+  // 每张卡摊开就重抽一次选项顺序：同一题隔天 / 重排 / 切章回来都会重新打乱。
+  // 只影响屏幕上那一份（makeQuizView 不回写 qById），判分仍按内容。
+  state.quizView = quizQ ? makeQuizView(quizQ) : null;
   $('word').textContent = quizQ ? quizQ.stem : meta.word;
   $('word').classList.toggle('q-stem', !!quizQ);
   $('speakBtn').hidden = !!quizQ;      // 题库没有读音，别留一个点了只会念出题号的喇叭
@@ -1184,14 +1226,14 @@ function renderCard() {
     $('learnNote').hidden = false;
     $('learnNote').dataset.hidden = '0';
     $('lnTitle').textContent = quizQ ? '这道题的正确答案' : '这是新词，先看一遍';
-    $('lnDef').textContent = quizQ ? answerTextOf(quizQ) : (meta.def || '（此条无释义）');
+    $('lnDef').textContent = quizQ ? answerTextOfView(state.quizView) : (meta.def || '（此条无释义）');
     $('lnSub').innerHTML = quizQ
       ? '看完点「记住了，开始学」—— 它明天才会作为测验题出现。<br>' +
         '第一次见面只教不考：还没见过题干就让你 4 选 1，测不出东西。'
       : '看完点「记住了，开始学」—— 明天它才会作为测验题出现。<br>' +
         '从没见过的词让你 4 选 1 是纯蒙，测不出东西，所以第一次只教不考。';
     // 题库：把选项也摊开（干扰项本身就是知识，先看一眼再考）
-    if (quizQ) renderQuizOptions(quizQ, 'review');
+    if (quizQ) renderQuizOptions(state.quizView, 'review');
     fillTip('ln', item.word);
     $('goLearn').hidden = false;
     if (progress.settings.autoSpeak && !quizQ) speak(meta.word);
@@ -1201,8 +1243,8 @@ function renderCard() {
     $('learnNote').hidden = false;
     $('learnNote').dataset.hidden = '1';
     $('lnTitle').textContent = quizQ ? '答案（按空格揭示）' : '释义（按空格揭示）';
-    $('lnDef').textContent = quizQ ? answerTextOf(quizQ) : (meta.def || '（此条无释义）');
-    if (quizQ) renderQuizOptions(quizQ, 'review');
+    $('lnDef').textContent = quizQ ? answerTextOfView(state.quizView) : (meta.def || '（此条无释义）');
+    if (quizQ) renderQuizOptions(state.quizView, 'review');
     $('lnSub').textContent = isFlash
       ? `过题模式只标记错题，不改排期、不进成绩单。想真正验证记住了没有，请用「测验」。`
       : `浏览模式只用来过一遍${unitOf()}表，标记的错题会进错题本。`;
@@ -1214,19 +1256,20 @@ function renderCard() {
     }
     updateBrowseMark();
   } else if (quizQ) {
-    // ---- 题库测验：选项来自题目本身，不由设置决定题型 ----
+    // ---- 题库测验：选项来自本次呈现的视图（已打乱 + 重标字母），不由设置决定题型 ----
+    const view = state.quizView;
     const q = {
       type: quizQ.type, word: item.word, entry: meta, q: quizQ,
-      options: quizQ.options.map((o) => o.t),
-      answerKeys: quizQ.answer.slice(),
-      answerIndex: quizQ.type === 'single' ? quizQ.options.findIndex((o) => o.k === quizQ.answer[0]) : -1,
+      options: view.options.map((o) => o.t),
+      answerKeys: view.answer.slice(),          // 显示字母
+      answerIndex: quizQ.type === 'single' ? view.options.findIndex((o) => o.k === view.answer[0]) : -1,
     };
     state.question = q;
     state.questionStart = performance.now();
     state.picks = [];
     const compact = window.matchMedia('(max-width: 720px)').matches;
     setTypeBadge(compact ? QT_LABEL[q.type] : `${QT_LABEL[q.type]} · ${QT_DESC[q.type]}`, `t-${q.type}`);
-    renderQuizOptions(quizQ, 'ask');
+    renderQuizOptions(state.quizView, 'ask');
     $('dunnoRow').hidden = false;
   } else {
     // ---- 词库测验：客观判分 ----
@@ -1322,7 +1365,7 @@ function kbdHintHtml(item) {
   if (!q) return '';
   if (q.q) {
     return q.type === 'multi'
-      ? '<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 勾选 · <kbd>Enter</kbd> 提交 · <kbd>0</kbd> 我不会'
+      ? '<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 勾选 · <kbd>Enter</kbd> / <kbd>空格</kbd> 提交 · <kbd>0</kbd> 我不会'
       : '<kbd>1</kbd>~<kbd>4</kbd> 或 <kbd>A</kbd>~<kbd>D</kbd> 选答案 · <kbd>0</kbd> 我不会';
   }
   if (q.type === 'spell') return '打完按 <kbd>回车</kbd> 提交 · <kbd>0</kbd> 我不会 · <kbd>S</kbd> 朗读';
@@ -1345,7 +1388,7 @@ function hintText(item) {
   if (!q) return '';
   if (q.q) {
     return q.type === 'multi'
-      ? '选全所有正确选项，再点「提交」—— 漏选、多选都算错；不会就按 0'
+      ? '选全所有正确选项，再按 Enter 或空格提交（也可以点「提交」）—— 漏选、多选都算错；不会就按 0'
       : '选出唯一正确的选项（键盘 1~4）；不会就按 0';
   }
   if (q.type === 'spell') return '打出英文单词，回车提交；不会就按「我不会」';
@@ -1390,41 +1433,45 @@ function renderOptions(q) {
 }
 
 /**
- * 题库选项（2.1.0）。
+ * 题库选项（2.1.0 起；2.1.1 起每次呈现重排）。
+ *
+ * 入参是**本次呈现的视图**（makeQuizView 的产物），不是题目本体：
+ * 选项已打乱、字母已按显示顺序重标，`answer` 也是显示字母。
  *
  * mode:
  *   'ask'    可点。单选点一下即判；多选是「勾选 → 提交」，因为多选的答案
  *            是一组集合，不能拿"最后一个点选"当答案。
  *   'review' 只读（学习卡 / 过题）。直接标出正确项，不再判分。
  *
- * 选项字母用题目自己的 key（A/B/C/D），不信下标 —— 题库可能有五个选项，
- * 也可能源数据里字母跳号，按下标渲染迟早对不上答案。
+ * 字母只看视图的 k（A–H）；源字母放 data-src，只用于排查，判分与文案都不用它。
  */
-function renderQuizOptions(q, mode) {
+function renderQuizOptions(view, mode) {
   const box = $('options');
+  if (!view) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
   box.innerHTML = '';
   box.classList.add('q-opts');
   const picking = mode === 'ask';
-  q.options.forEach((o) => {
+  view.options.forEach((o) => {
     const b = document.createElement('button');
     b.className = 'opt';
     b.dataset.key = o.k;
+    b.dataset.src = o.src;
     b.innerHTML = `<span class="k">${escapeHtml(o.k)}</span><span class="t">${escapeHtml(o.t)}</span>`;
-    const isAns = (q.answer || []).includes(o.k);
+    const isAns = (view.answer || []).includes(o.k);
     if (!picking) {
       b.disabled = true;
       b.classList.add(isAns ? 'correct' : 'dim');
     } else {
       b.addEventListener('click', () => {
         if (state.phase !== 'asking') return;
-        if (q.type === 'multi') togglePick(o.k);
+        if (view.type === 'multi') togglePick(o.k);
         else submitChoiceKey(o.k);
       });
     }
     box.appendChild(b);
   });
-  if (picking && q.type === 'multi') {
+  if (picking && view.type === 'multi') {
     const row = document.createElement('div');
     row.className = 'mcq-submit';
     row.innerHTML = '<button class="btn primary" id="mcqSubmit">提交</button>' +
@@ -1707,12 +1754,13 @@ function renderFeedback(q, correct, grade, extra) {
  * 与词库共用 #feedback 的骨架（判定语、停留提示、助记位），只是内容不同。
  */
 function renderQuizFeedback(q, correct, grade, extra) {
-  const qq = q.q;
+  // 字母一律用「屏幕上这一份」：视图里 answer 已是显示字母，源字母只在小字里留痕
+  const view = state.quizView;
   const keys = extra.pickedKeys || state.picks || [];
-  const ans = qq.answer || [];
+  const ans = view ? view.answer : [];
 
   $('fbAnswer').innerHTML = `<span class="fb-def">正确答案 <b>${escapeHtml(ans.join('、'))}</b> · ` +
-    escapeHtml(answerTextOf(qq)) + '</span>';
+    escapeHtml(answerTextOfView(view)) + '</span>';
 
   const missed = ans.filter((k) => !keys.includes(k));
   const more = keys.filter((k) => !ans.includes(k));
@@ -2609,7 +2657,11 @@ function onKey(e) {
     if (state.phase === 'learn') { confirmLearn(); return; }   // 学习卡：空格 = 记住了，开始学
     if (state.phase === 'answered') { advance(); return; }     // 判定后：空格 = 下一个
     if (state.mode === 'flash' || state.mode === 'browse') { flashReveal(); return; }
-    return;                                                    // 测验答题中：必须选一个
+    // 题库多选：空格 = 提交（2.1.1）。**已勾 ≥1 项才生效** —— 空提交会直接被判错，
+    // 那是冤枉的；没勾就按空格时什么都不做，也不弹提示（用户只是手快）。
+    if (state.phase === 'asking' && state.question?.q &&
+        state.question.type === 'multi' && state.picks.length >= 1) { submitPicks(); return; }
+    return;                                                    // 其余测验答题中：必须选一个
   }
   if (k === 's' || k === 'S') { if (!isQuizBook()) speak(state.byWord.get(currentItem()?.word)?.word || ''); return; }
 
@@ -2626,10 +2678,13 @@ function onKey(e) {
   // 测验
   if (k === '0') { e.preventDefault(); submitDunno(); return; }
   if (state.phase === 'asking' && state.question && state.question.q) {
-    // 题库：1~4 / A~D 选（多选是勾选），Enter 提交多选
+    // 题库：数字 / A–H 选，按**屏幕顺序**取（字母是每次重标过的，不能再用源题目的下标）
     if (state.question.type === 'multi' && k === 'Enter') { e.preventDefault(); submitPicks(); return; }
-    const idx = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3, A: 0, B: 1, C: 2, D: 3 }[k];
-    const opt = idx === undefined ? null : state.question.q.options[idx];
+    const opts = state.quizView ? state.quizView.options : [];
+    let idx = -1;
+    if (/^[1-8]$/.test(k)) idx = Number(k) - 1;
+    else if (/^[A-Ha-h]$/.test(k)) idx = k.toUpperCase().charCodeAt(0) - 65;
+    const opt = idx >= 0 ? opts[idx] : null;
     if (opt) {
       e.preventDefault();
       if (state.question.type === 'multi') togglePick(opt.k);
@@ -3030,7 +3085,23 @@ function installDebugHandle() {
       count: state.wb?.questions?.length || 0,
       chapter: state.chapterFilter,
       chapters: chapterListOf(),
-      question: questionOf(currentItem()?.word) || null,
+      /**
+       * 返回**屏幕上这一份**：选项已打乱、字母已按显示顺序重标，`answer` 是显示字母。
+       * 为什么不是源题目：门禁要断「标绿的集合 == 屏幕上的答案」，两边必须同一套字母；
+       * 源题目本体另有 `questionOf()`，这里额外带一份 `sourceAnswer` 便于逐条追溯。
+       */
+      question: (() => {
+        const src = questionOf(currentItem()?.word);
+        const v = state.quizView;
+        if (!src) return null;
+        if (!v) return src;
+        return {
+          stem: v.stem, type: v.type, chapter: v.chapter, no: v.no,
+          options: v.options.map((o) => ({ k: o.k, t: o.t })),
+          answer: v.answer.slice(),
+          sourceAnswer: v.sourceAnswer.slice(),
+        };
+      })(),
       picks: state.picks.slice(),
     }),
     /** 队列里每道题属于哪一章（门禁断言"章节筛选真的生效"用） */

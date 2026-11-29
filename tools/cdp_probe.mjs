@@ -2112,6 +2112,21 @@ check("学习卡把正确选项标绿", t2.marked.slice().sort().join("") === (t
 check("题库隐藏朗读按钮、显示章节筛选器", t2.speakHidden === true && t2.chapterBar === true,
   `speakHidden=${t2.speakHidden} chapterBar=${t2.chapterBar}`);
 
+// ②b 空格语义回归（2.1.1 给多选加了「空格 = 提交」，学习卡这条老语义不许被吃掉）
+const learnSpace = JSON.parse(await evalJs(`(async () => {
+  const before = window.__cvt.stateInfo();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  await new Promise((r) => setTimeout(r, 900));
+  const after = window.__cvt.stateInfo();
+  return JSON.stringify({
+    beforePhase: before.phase, beforeKind: before.kind,
+    afterPhase: after.phase, afterKind: after.kind,
+  });
+})()`));
+check("空格在学习卡上仍是「记住了，开始学」",
+  learnSpace.beforePhase === "learn" && learnSpace.afterPhase !== "learn" && learnSpace.afterKind === "quiz",
+  `${learnSpace.beforePhase}/${learnSpace.beforeKind} → ${learnSpace.afterPhase}/${learnSpace.afterKind}`);
+
 // ③ 单选/多选判分：答对 → 答错（多选漏选）
 async function quizRound(mode) {
   // 上一题判定完要先推进，否则读到的是刚才那道（已判定，点选项不再有反应）
@@ -2151,6 +2166,68 @@ check("⭐ 漏选/错选 → 判错", t3b.verdict === "答错了", `${t3b.type} 
 check("多选漏选时说清漏了哪几个", t3b.type !== "multi" || /漏选/.test(t3b.note), t3b.note.slice(0, 30));
 check("答错后回到「学习中」并进错题本",
   t3b.card?.s === 1 && (t3b.cards || 0) >= 2, `s=${t3b.card?.s} cards=${t3b.cards}`);
+
+// ②c 判定后空格 = 下一题（同一条 onKey 分支，别被多选空格的判断挡住）
+const nextSpace = JSON.parse(await evalJs(`(async () => {
+  const before = window.__cvt.stateInfo();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  await new Promise((r) => setTimeout(r, 900));
+  const after = window.__cvt.stateInfo();
+  return JSON.stringify({ bPhase: before.phase, bIdx: before.idx, aPhase: after.phase, aIdx: after.idx });
+})()`));
+check("空格在判定后仍是「下一题」",
+  nextSpace.bPhase === "answered" && nextSpace.aIdx === nextSpace.bIdx + 1,
+  `idx ${nextSpace.bIdx} → ${nextSpace.aIdx}（${nextSpace.bPhase} → ${nextSpace.aPhase}）`);
+
+/* ---- ③ 选项打乱（2.1.1）：同一题连续呈现 12 次，排列至少出现 2 种 ----
+   走真实「乱序浏览」：→ 再 ← 回到同一题，每次重画都该重抽一次。
+   判据不写死具体排列，也不假设选项个数：只看「排列种类 ≥ 2」。 */
+await evalJs(`(() => { document.querySelector('.mode-btn[data-mode="learn"]').click(); return true; })()`);
+await sleep(800);
+await evalJs(`document.querySelector('#learnBar [data-submode="browse"]').click(); true`);
+await sleep(900);
+const shuf = JSON.parse(await evalJs(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const press = (key) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  const read = () => {
+    const els = [...document.querySelectorAll('#options .opt')];
+    const q = window.__cvt.quizInfo().question || {};
+    const byKey = new Map((q.options || []).map((o) => [o.k, o.t]));
+    return {
+      stem: document.getElementById('word').textContent,
+      texts: els.map((o) => o.querySelector('.t').textContent),
+      labels: els.map((o) => o.querySelector('.k').textContent).join(''),
+      markedKeys: els.filter((o) => o.classList.contains('correct')).map((o) => o.querySelector('.k').textContent).sort(),
+      markedTexts: els.filter((o) => o.classList.contains('correct')).map((o) => o.querySelector('.t').textContent).sort(),
+      answer: (q.answer || []).slice().sort(),
+      answerTexts: (q.answer || []).map((k) => byKey.get(k)).sort(),
+    };
+  };
+  const first = read();
+  const seen = [first];
+  for (let i = 0; i < 11; i++) {
+    press('ArrowRight'); await wait(130);
+    press('ArrowLeft'); await wait(130);
+    seen.push(read());
+  }
+  return JSON.stringify({ first, seen });
+})()`));
+const permOf = (x) => x.texts.join('|');
+const perms = new Set(shuf.seen.map(permOf));
+const sameStem = shuf.seen.every((x) => x.stem === shuf.first.stem);
+const sameSet = shuf.seen.every((x) =>
+  x.texts.slice().sort().join('|') === shuf.first.texts.slice().sort().join('|'));
+check("⭐ 同一题连续呈现 12 次，选项顺序至少出现 2 种排列",
+  perms.size >= 2, `${perms.size} 种排列 / ${shuf.seen.length} 次呈现`);
+check("每次呈现都按显示顺序重标字母（A 起，不跟源题库）",
+  shuf.seen.every((x) => x.labels === shuf.first.labels && x.labels[0] === 'A'),
+  `字母序列 ${[...new Set(shuf.seen.map((x) => x.labels))].join(" / ")}`);
+check("打乱不丢选项、不串题（内容集合恒定）",
+  sameStem && sameSet, sameStem ? `${shuf.first.texts.length} 项恒定` : "题干变了");
+check("打乱后标绿的仍是正确答案（按内容映射，不是按字母）",
+  shuf.seen.every((x) => x.markedKeys.join() === x.answer.join() &&
+    x.markedTexts.join('|') === x.answerTexts.join('|')),
+  `标绿 ${shuf.first.markedKeys.join("/")} · 答案 ${shuf.first.answer.join("/")}`);
 
 // ④ 章节筛选：队列必须只剩所选章节的题
 await evalJs(`(() => {
@@ -2197,6 +2274,82 @@ const t5 = JSON.parse(await evalJs(`JSON.stringify({
 check("⭐ 切回词库后题库分支全部退场", t5.isQuiz === false && t5.cur === "cet6" &&
   t5.chapterBar === true, `cur=${t5.cur} chapterBarHidden=${t5.chapterBar}`);
 check("词库页不显示章节筛选条（词库不受影响）", t5.quizTagCount >= 1, `题库徽记仍留在列表里 ${t5.quizTagCount} 个`);
+
+/* ---- ④ 多选空格提交（2.1.1）----
+   用一本**全新的两题小题库**来测：前面那 5 道题已经被答过几道，
+   剩下哪几道是「多选」取决于队列顺序 —— 门禁不能赌这个。
+   走真实导入 → 学习卡 → 紧跟的多选测验，与用户路径一致。 */
+const SPACE_DOC = {
+  kind: "quiz", name: "空格探针题库",
+  // 应用对题库有「≥5 题」的硬门槛（见 check_quiz_fixture 的头一条判据），所以这里给 5 道
+  questions: [
+    { chapter: "丙章", no: 1, type: "multi", stem: "空格探针多选一：丙章第一题", options: QOPT, answer: ["A", "C"] },
+    { chapter: "丙章", no: 2, type: "single", stem: "空格探针单选二：丙章第二题", options: QOPT, answer: ["D"] },
+    { chapter: "丙章", no: 3, type: "multi", stem: "空格探针多选三：丙章第三题", options: QOPT, answer: ["B", "D"] },
+    { chapter: "丙章", no: 4, type: "single", stem: "空格探针单选四：丙章第四题", options: QOPT, answer: ["A"] },
+    { chapter: "丙章", no: 5, type: "multi", stem: "空格探针多选五：丙章第五题", options: QOPT, answer: ["A", "B", "C"] },
+  ],
+};
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(700);
+await evalJs(`window.__cvt.importFromText(${JSON.stringify(JSON.stringify(SPACE_DOC))}, '空格探针题库')`);
+await sleep(1800);
+await evalJs(`document.querySelector('.mode-btn[data-mode="learn"]').click(); true`);
+await sleep(900);
+const spaceMulti = JSON.parse(await evalJs(`(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const press = (key) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  const click = (id) => { const el = document.getElementById(id); if (el && !el.hidden) { el.click(); return true; } return false; };
+  const findMulti = async () => {
+    for (let i = 0; i < 12; i++) {
+      const st = window.__cvt.stateInfo();
+      if (st.phase === 'learn') { click('goLearn'); await sleep(750); continue; }
+      if (st.phase === 'answered') { click('goNext'); await sleep(750); continue; }
+      if (st.type === 'multi') return true;
+      const opt = document.querySelector('#options .opt[data-key]');
+      if (opt) opt.click();          // 单选：答掉它才能往下一题走
+      await sleep(650);
+    }
+    return false;
+  };
+  if (!(await findMulti())) return JSON.stringify({ error: 'no-multi' });
+  const q = window.__cvt.quizInfo().question;
+  // A) 一项都没勾 → 空格不该提交（空提交会被判错，那是冤枉的）
+  press(' ');
+  await sleep(350);
+  const empty = {
+    phase: window.__cvt.stateInfo().phase,
+    fbShown: !document.getElementById('feedback').hidden,
+    picks: window.__cvt.quizInfo().picks.length,
+  };
+  // B) 勾 1 项 → 空格 = 提交
+  const first = document.querySelector('#options .opt[data-key]');
+  first.click();
+  await sleep(250);
+  const picked = window.__cvt.quizInfo().picks.length;
+  press(' ');
+  await sleep(600);
+  const after = {
+    phase: window.__cvt.stateInfo().phase,
+    fbShown: !document.getElementById('feedback').hidden,
+    verdict: document.getElementById('fbVerdict').textContent,
+    note: document.getElementById('fbNote').innerText,
+  };
+  return JSON.stringify({ type: q.type, answer: q.answer, empty, picked, after });
+})()`));
+check("多选未勾任何项时按空格：不提交、不判错",
+  !spaceMulti.error && spaceMulti.empty?.phase === "asking" && spaceMulti.empty?.fbShown === false &&
+    spaceMulti.empty?.picks === 0,
+  spaceMulti.error
+    ? `没找到多选测验题（${spaceMulti.error}）`
+    : `phase=${spaceMulti.empty?.phase} 反馈显示=${spaceMulti.empty?.fbShown} picks=${spaceMulti.empty?.picks}`);
+check("⭐ 多选勾 1 项后按空格 = 提交（进入判定）",
+  !spaceMulti.error && spaceMulti.after?.phase === "answered" && spaceMulti.after?.fbShown === true,
+  spaceMulti.error ? `没找到多选测验题（${spaceMulti.error}）`
+    : `已勾 ${spaceMulti.picked} 项 → ${spaceMulti.after?.verdict || "无判定"}`);
+check("空格提交后反馈仍然是「按屏幕上字母」说漏选",
+  !spaceMulti.error && spaceMulti.after?.phase === "answered" && /漏选|多选/.test(spaceMulti.after?.note || ""),
+  spaceMulti.error ? `没找到多选测验题（${spaceMulti.error}）` : (spaceMulti.after?.note || "").slice(0, 30));
 
 
 /* ---------- M. 控制台报错 ---------- */
