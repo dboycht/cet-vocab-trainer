@@ -2230,10 +2230,27 @@ check("打乱后标绿的仍是正确答案（按内容映射，不是按字母�
   `标绿 ${shuf.first.markedKeys.join("/")} · 答案 ${shuf.first.answer.join("/")}`);
 
 // ④ 章节筛选：队列必须只剩所选章节的题
+// ⚠️ 用一本**刚导入的**两章题库来测：上面 t3 随机答掉几道「探针题库」，
+//    乙章还剩几道新题纯看队列顺序 —— 实测跑出过「队列 0 题」的假红。门禁不能赌这个。
+const CH_DOC = {
+  kind: "quiz", name: "章节探针题库",
+  questions: [
+    { chapter: "戊章", no: 1, type: "single", stem: "章节探针：戊章第一题", options: QOPT, answer: ["A"] },
+    { chapter: "戊章", no: 2, type: "single", stem: "章节探针：戊章第二题", options: QOPT, answer: ["B"] },
+    { chapter: "戊章", no: 3, type: "multi", stem: "章节探针：戊章第三题", options: QOPT, answer: ["A", "B"] },
+    { chapter: "己章", no: 1, type: "single", stem: "章节探针：己章第一题", options: QOPT, answer: ["C"] },
+    { chapter: "己章", no: 2, type: "multi", stem: "章节探针：己章第二题", options: QOPT, answer: ["B", "D"] },
+    { chapter: "己章", no: 3, type: "single", stem: "章节探针：己章第三题", options: QOPT, answer: ["D"] },
+  ],
+};
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(700);
+await evalJs(`window.__cvt.importFromText(${JSON.stringify(JSON.stringify(CH_DOC))}, '章节探针题库')`);
+await sleep(1800);
 await evalJs(`(() => {
   document.querySelector('.mode-btn[data-mode="learn"]').click();
   const s = document.getElementById('chapterSel');
-  s.value = '乙章';
+  s.value = '己章';
   s.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
 })()`);
@@ -2246,8 +2263,8 @@ const t4 = JSON.parse(await evalJs(`JSON.stringify({
   newLabel: document.getElementById('ctrNew').previousElementSibling.textContent,
   learns: window.__cvt.queueSnapshot().queue.filter((x) => x.kind === 'learn').length,
 })`));
-check("⭐ 章节筛选后队列只剩「乙章」的题",
-  t4.chapters.length > 0 && t4.chapters.every((c) => c === "乙章"),
+check("⭐ 章节筛选后队列只剩「己章」的题",
+  t4.chapters.length > 0 && t4.chapters.every((c) => c === "己章"),
   `队列 ${t4.chapters.length} 题 · ${[...new Set(t4.chapters)].join("/")}`);
 // 待学新题必须=本范围内还没学过的（队列里的学习卡条数），不能按全库算
 check("顶栏「待学新题」按所选章节计数", t4.newLabel === "待学新题" &&
@@ -2350,6 +2367,112 @@ check("⭐ 多选勾 1 项后按空格 = 提交（进入判定）",
 check("空格提交后反馈仍然是「按屏幕上字母」说漏选",
   !spaceMulti.error && spaceMulti.after?.phase === "answered" && /漏选|多选/.test(spaceMulti.after?.note || ""),
   spaceMulti.error ? `没找到多选测验题（${spaceMulti.error}）` : (spaceMulti.after?.note || "").slice(0, 30));
+
+/* ---- ⑤ 选项数 > 4（A–H 的上界）：真实题库只有 4 项，这条只能造合成夹具 ----
+   win 侧也点过这条盲区（BOARD `0fdfca0`）。6 个选项：字母必须重标到 F，
+   打乱照旧、映射照旧；再按「屏幕上的内容」答对一道，证明映射没写反。 */
+const QOPT6 = [
+  { k: "A", t: "甲项" }, { k: "B", t: "乙项" }, { k: "C", t: "丙项" },
+  { k: "D", t: "丁项" }, { k: "E", t: "戊项" }, { k: "F", t: "己项" },
+];
+const SIX_TEXT = { A: "甲项", B: "乙项", C: "丙项", D: "丁项", E: "戊项", F: "己项" };
+const SIX_DOC = {
+  kind: "quiz", name: "六选项探针题库",
+  questions: [
+    { chapter: "丁章", no: 1, type: "single", stem: "六选项单选一：丁章第一题", options: QOPT6, answer: ["F"] },
+    { chapter: "丁章", no: 2, type: "single", stem: "六选项单选二：丁章第二题", options: QOPT6, answer: ["A"] },
+    { chapter: "丁章", no: 3, type: "multi", stem: "六选项多选三：丁章第三题", options: QOPT6, answer: ["B", "E"] },
+    { chapter: "丁章", no: 4, type: "single", stem: "六选项单选四：丁章第四题", options: QOPT6, answer: ["C"] },
+    { chapter: "丁章", no: 5, type: "single", stem: "六选项单选五：丁章第五题", options: QOPT6, answer: ["D"] },
+  ],
+};
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(700);
+await evalJs(`window.__cvt.importFromText(${JSON.stringify(JSON.stringify(SIX_DOC))}, '六选项探针题库')`);
+await sleep(1800);
+const six = JSON.parse(await evalJs(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const press = (key) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  const read = () => {
+    const els = [...document.querySelectorAll('#options .opt')];
+    const q = window.__cvt.quizInfo().question || {};
+    const byKey = new Map((q.options || []).map((o) => [o.k, o.t]));
+    return {
+      labels: els.map((o) => o.querySelector('.k').textContent).join(''),
+      texts: els.map((o) => o.querySelector('.t').textContent),
+      stem: document.getElementById('word').textContent,
+      markedTexts: els.filter((o) => o.classList.contains('correct')).map((o) => o.querySelector('.t').textContent).sort(),
+      answerTexts: (q.answer || []).map((k) => byKey.get(k)).sort(),
+    };
+  };
+  document.querySelector('.mode-btn[data-mode="learn"]').click();
+  await wait(800);
+  document.querySelector('#learnBar [data-submode="browse"]').click();
+  await wait(900);
+  const first = read();
+  const seen = [first];
+  for (let i = 0; i < 11; i++) {
+    press('ArrowRight'); await wait(130);
+    press('ArrowLeft'); await wait(130);
+    seen.push(read());
+  }
+  // 再按「屏幕上的内容」答一道单选：源答案是哪个字母，就点屏幕上写着那段文字的选项
+  document.querySelector('.mode-btn[data-mode="learn"]').click();
+  await wait(900);
+  let verdict = 'no-question', srcAnswer = null, pickedText = null, pickedLabel = null;
+  for (let i = 0; i < 12; i++) {
+    const st = window.__cvt.stateInfo();
+    if (st.phase === 'learn') {
+      const gl = document.getElementById('goLearn');
+      if (gl && !gl.hidden) gl.click();
+      await wait(750);
+      continue;
+    }
+    if (st.phase === 'answered') {
+      const gn = document.getElementById('goNext');
+      if (gn && !gn.hidden) gn.click();
+      await wait(750);
+      continue;
+    }
+    const q = window.__cvt.quizInfo().question;
+    if (q && q.type === 'single') {
+      srcAnswer = (q.sourceAnswer || [])[0] || null;
+      const wantText = ${JSON.stringify(SIX_TEXT)}[srcAnswer];
+      const btn = [...document.querySelectorAll('#options .opt')].find((o) => o.querySelector('.t').textContent === wantText);
+      pickedText = wantText;
+      pickedLabel = btn ? btn.querySelector('.k').textContent : null;
+      if (btn) btn.click();
+      await wait(600);
+      verdict = document.getElementById('fbVerdict').textContent;
+      break;
+    }
+    // 多选：勾两项再提交（只点一项会一直停在 asking，循环空转）
+    const opts = [...document.querySelectorAll('#options .opt[data-key]')];
+    if (q && q.type === 'multi') {
+      opts.slice(0, 2).forEach((o) => o.click());
+      await wait(200);
+      const sub = document.getElementById('mcqSubmit');
+      if (sub) sub.click();
+    } else if (opts[0]) {
+      opts[0].click();
+    }
+    await wait(650);
+  }
+  return JSON.stringify({ first, seen, verdict, srcAnswer, pickedText, pickedLabel });
+})()`));
+const sixPerms = new Set(six.seen.map((x) => x.texts.join('|')));
+check("⭐ 6 个选项时字母重标到 F（ABCDEF）",
+  six.seen.every((x) => x.labels === "ABCDEF"), `字母序列 ${[...new Set(six.seen.map((x) => x.labels))].join(" / ")}`);
+check("⭐ 6 个选项的题同样每次重排（≥2 种排列）",
+  sixPerms.size >= 2, `${sixPerms.size} 种排列 / ${six.seen.length} 次呈现`);
+check("6 个选项：内容集合恒定、标绿仍与 answer 同内容",
+  six.seen.every((x) => x.stem === six.first.stem &&
+    x.texts.slice().sort().join('|') === six.first.texts.slice().sort().join('|') &&
+    x.markedTexts.join('|') === x.answerTexts.join('|')),
+  `标绿 ${six.first.markedTexts.join("/")} · 答案 ${six.first.answerTexts.join("/")}`);
+check("⭐ 6 个选项：按屏幕上那段文字作答 → 判对（映射没写反）",
+  six.verdict === "答对了",
+  `源答案 ${six.srcAnswer}（${six.pickedText}）在屏幕上标为 ${six.pickedLabel} → ${six.verdict}`);
 
 
 /* ---------- M. 控制台报错 ---------- */
