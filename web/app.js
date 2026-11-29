@@ -57,7 +57,7 @@ const EASE_MIN = 1.3, EASE_MAX = 2.8;
  * package.json 不在其中，fetch 必然 404。所以这里留一份副本，
  * 由人负责与 package.json 同步（`npm run verify` 的门禁会比对，见 check_launcher）。
  */
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 
 const STATE = { NEW: 0, LEARNING: 1, REVIEW: 2 };
 const STATE_LABEL = { 0: '新词', 1: '学习中', 2: '复习中' };
@@ -72,7 +72,7 @@ const QT_DESC = {
 };
 
 /**
- * 题库（2.0.1）：第二种「书」的题型。
+ * 题库（2.1.0）：第二种「书」的题型。
  *
  * 词库是「一个词 ↔ 一条释义」，题库是「一道题 ↔ 一组选项 + 正确答案集合」。
  * 两者共用同一套外壳（学习卡 / 测验 / 统计 / 排期），差别只在这两个常量和
@@ -212,7 +212,7 @@ function blankProgress() {
       en2cn: { a: 0, c: 0, ms: 0 },
       cn2en: { a: 0, c: 0, ms: 0 },
       spell: { a: 0, c: 0, ms: 0 },
-      // 题库两种题型（2.0.1）。词库书不用这两项，留着也无害。
+      // 题库两种题型（2.1.0）。词库书不用这两项，留着也无害。
       single: { a: 0, c: 0, ms: 0 },
       multi: { a: 0, c: 0, ms: 0 },
     },
@@ -792,7 +792,7 @@ const state = {
   stats: { ok: 0, bad: 0 },   // 本轮计数
 };
 
-/* ---------------- 题库（2.0.1）：与词库共用外壳的第二种「书」 ---------------- */
+/* ---------------- 题库（2.1.0）：与词库共用外壳的第二种「书」 ---------------- */
 /*
  * 为什么不做成一个独立应用：用户要的是「同一套刷题节奏换一种素材」——
  * 学习卡 / 熟练度抽题 / 统计 / 备份这些机制与"背单词"无关，重写一遍只会
@@ -1390,7 +1390,7 @@ function renderOptions(q) {
 }
 
 /**
- * 题库选项（2.0.1）。
+ * 题库选项（2.1.0）。
  *
  * mode:
  *   'ask'    可点。单选点一下即判；多选是「勾选 → 提交」，因为多选的答案
@@ -3023,7 +3023,7 @@ function installDebugHandle() {
     restoreTips: (w, tip) => { if (tip) state.tips.set(w, tip); renderCard(); return state.tips.size; },
     masteredCount: () => countAll().mastered,
     isMastered: (w) => isMastered(getCard(w)),
-    /* ---- 题库（2.0.1）只读句柄 ---- */
+    /* ---- 题库（2.1.0）只读句柄 ---- */
     isQuiz: () => isQuizBook(),
     quizInfo: () => ({
       kind: state.wb?.kind || 'vocab',

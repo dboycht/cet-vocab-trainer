@@ -101,6 +101,74 @@ for (const name of LAUNCHERS) {
   }
 }
 
+/* ---------------- POSIX 启动器（macOS 双击入口） ----------------
+ * `.command` 的坏法与 `.bat` 对称，且同样只在别人机器上暴露：
+ *   1. **CRLF** ⇒ shebang 变成 `#!/bin/sh\r`，内核找不到解释器（只报一句 bad interpreter）
+ *   2. **非 ASCII** ⇒ 终端编码不一致时提示与路径变乱码
+ *   3. **git 里没有可执行位** ⇒ clone 下来 Finder 双击 permission denied
+ * 判据 = 纯 ASCII + 全 LF（CR 计数 0）+ 首行 shebang + 真的起 server.mjs + git mode 100755。
+ */
+const POSIX_LAUNCHERS = ["启动.command"];
+for (const name of POSIX_LAUNCHERS) {
+  const p = join(ROOT, name);
+  console.log(`\n${name}`);
+
+  if (!existsSync(p)) {
+    console.log("  FAIL  文件不存在");
+    fail++;
+    continue;
+  }
+
+  let buf = readFileSync(p);
+  if (FIX) {
+    const raw = buf.toString("utf8");
+    const normalized = raw.replace(/\r\n/g, "\n");
+    if (normalized !== raw) {
+      writeFileSync(p, Buffer.from(normalized, "utf8"));
+      console.log("  FIX   已把换行归一为 LF");
+      buf = readFileSync(p);
+    }
+  }
+
+  const text = buf.toString("utf8");
+  const checks = [];
+
+  const bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+  checks.push(["无 BOM", !bom, bom ? "文件以 EF BB BF 开头" : "无 BOM"]);
+
+  const nonAscii = [...buf].filter((b) => b > 0x7f);
+  checks.push(["纯 ASCII（字节 ≤ 0x7F）", nonAscii.length === 0,
+    nonAscii.length ? `${nonAscii.length} 个非 ASCII 字节，首个 0x${nonAscii[0].toString(16)}` : "0 个"]);
+
+  const cr = [...buf].filter((b) => b === 0x0d).length;
+  checks.push(["全 LF（CR 为 0）", cr === 0, cr ? `${cr} 个 CR —— shebang 会带 \\r，内核找不到解释器` : "0 个 CR"]);
+
+  const shebang = text.startsWith("#!/bin/sh") || text.startsWith("#!/usr/bin/env sh");
+  checks.push(["首行是 sh 的 shebang", shebang, shebang ? text.split("\n")[0] : "首行不是 #!/bin/sh"]);
+
+  const callsServer = /node\s+server\.mjs/.test(text);
+  checks.push(["真的去起 server.mjs", callsServer, callsServer ? "是" : "否"]);
+
+  const execBit = (() => {
+    if (!existsSync(join(ROOT, ".git"))) return ["git 里带可执行位（100755）", true, "不在 git 仓库内，跳过"];
+    try {
+      const out = execFileSync("git", ["ls-files", "-s", "--", name], { cwd: ROOT, encoding: "utf8" }).trim();
+      if (!out) return ["git 里带可执行位（100755）", true, "尚未入库，跳过"];
+      const mode = out.split(/\s+/)[0];
+      return ["git 里带可执行位（100755）", mode === "100755",
+        mode === "100755" ? "100755" : `${mode} —— clone 后 Finder 双击会 permission denied`];
+    } catch {
+      return ["git 里带可执行位（100755）", true, "git 不可用，跳过"];
+    }
+  })();
+  checks.push(execBit);
+
+  for (const [n, ok, d] of checks) {
+    console.log(`  ${ok ? "PASS" : "FAIL"}  ${n}  — ${d}`);
+    ok ? pass++ : fail++;
+  }
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 
 /*
