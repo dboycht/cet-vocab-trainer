@@ -323,14 +323,15 @@ const v3 = JSON.parse(await ev(`(async () => {
   await new Promise(r => setTimeout(r, 700));
   return JSON.stringify({
     hasProf: typeof window.__cvt.profOf === 'function',
-    hasDraw: typeof window.__cvt.drawWeightOf === 'function',
+    hasDraw: typeof window.__cvt.drawCountOf === 'function',
     hasSample: typeof window.__cvt.sampleByProficiency === 'function',
     hasLearned: typeof window.__cvt.learnedCount === 'function',
     batchSize: window.__cvt.batchInfo().size,
   });
 })()`));
 check("APK 内是 v1.0.2 新机制（profOf 可用）", v3.hasProf === true);
-check("APK 内含加权抽取接口", v3.hasDraw && v3.hasSample && v3.hasLearned,
+check("APK 内含「最生疏 N 个」抽取接口（drawCountOf / sampleByProficiency）",
+  v3.hasDraw && v3.hasSample && v3.hasLearned,
   `draw=${v3.hasDraw} sample=${v3.hasSample} learned=${v3.hasLearned}`);
 /*
  * ⚠️ 判据不能写死 `=== 20`。
@@ -399,19 +400,23 @@ if (v3pool.learned > 0) {
     v3pool.profs.map((p) => `p=${p.p}/eff=${p.eff}`).join(" "));
 }
 
-// 权重与熟练度反比（真机抽样）
+// 抽出来的顺序必须是有效熟练度升序（真机抽样，2026-12-02 新口径）
 const v3w = JSON.parse(await ev(`(() => {
   const all = window.__cvt.sampleByProficiency(200);
-  const pairs = all.map((w) => ({ w: window.__cvt.drawWeightOf(w), e: window.__cvt.effProfOf(w) }))
-    .sort((a, b) => a.e - b.e);
+  const effs = all.map((w) => window.__cvt.effProfOf(w));
+  const hot = ${JSON.stringify(V3_SEED.slice(0, 6))};
   return JSON.stringify({
-    n: pairs.length,
-    monotone: pairs.every((p, i) => i === 0 || p.w <= pairs[i - 1].w + 1e-9),
-    head: pairs.slice(0, 2), tail: pairs.slice(-2),
+    n: all.length,
+    asc: effs.every((e, i) => i === 0 || e >= effs[i - 1] - 1e-9),
+    // 本批灌进去的 6 个"很熟且今天见过"的词，绝不该出现在最生疏的前 6 个里
+    hotHit: all.slice(0, 6).filter((w) => hot.includes(w)).length,
+    head: effs[0], tail: effs[effs.length - 1],
   });
 })()`));
-check("⭐ 抽取权重与熟练度反比（真机）", v3w.monotone === true,
-  `最生疏 ${JSON.stringify(v3w.head)} → 最熟 ${JSON.stringify(v3w.tail)}`);
+check("⭐ 抽出来的按有效熟练度升序（真机）", v3w.asc === true,
+  `最生疏 eff=${v3w.head} → 最熟 eff=${v3w.tail}（共 ${v3w.n} 个）`);
+check("⭐ 最生疏的 6 个里一个熟词都没有（真机）", v3w.hotHit === 0,
+  `熟词命中 ${v3w.hotHit} 个`);
 
 /* ---------- L. 四板块导航（真机，2026-10-30 重排） ---------- */
 console.log("\n--- L. 四板块导航（真机）---");
@@ -471,7 +476,7 @@ const clearMix = {
   },
   mistakes: ["probe_y"], days: { "2026-01-01": { n: 5, ok: 4, bad: 1 } }, streak: 3, lastDay: "2026-01-01",
   types: { en2cn: { a: 5, c: 4, ms: 1000 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 7, reviewPerDay: 33, memorizeMs: 5000, showPos: false, useDueQueue: true },
+  settings: { newPerDay: 7, drawCount: 33, memorizeMs: 5000, showPos: false, useDueQueue: true },
 };
 const ACK_OF = {
   resetMistakes: "ackResetMistakes",
@@ -533,7 +538,7 @@ check("真机·全部恢复出厂：进度与设置一起清",
 /*
  * 恢复出厂后进度必为空 —— 正好是空态的前置条件。
  * 打开测验板块应显示「还没有学过的词」，唯一动作是「去学习」，
- * 两个入口按钮禁用（用户报告「没学过词也能测验」的真机回归）。
+ * 唯一入口按钮禁用（用户报告「没学过词也能测验」的真机回归）。
  */
 const es = JSON.parse(await ev(`(async () => {
   document.querySelector('.mode-btn[data-mode="quiz"]').click();
@@ -545,12 +550,12 @@ const es = JSON.parse(await ev(`(async () => {
     batchQuizHidden: document.getElementById('doneBatchQuiz').hidden,
     goLearnShown: !document.getElementById('doneGoLearn').hidden,
     drawDisabled: document.getElementById('barDraw').disabled,
-    batchDisabled: document.getElementById('barBatch').disabled,
+    drawLabel: document.getElementById('barDrawLabel').textContent,
   });
 })()`, true));
 check("真机·没学过词时测验板块显示空态（唯一动作=去学习）",
   es.mode === "quiz" && es.title === "还没有学过的词" && es.moreHidden
-    && es.batchQuizHidden && es.goLearnShown && es.drawDisabled && es.batchDisabled,
+    && es.batchQuizHidden && es.goLearnShown && es.drawDisabled,
   JSON.stringify(es));
 
 /* ---------- N. 多词库（2.0.0，真机/模拟器）：导入 → 独立记录 → 切换 → 删除 ---------- */

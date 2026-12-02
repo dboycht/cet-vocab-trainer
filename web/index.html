@@ -160,12 +160,12 @@
         <kbd>空格</kbd> 继续 · <kbd>1</kbd>~<kbd>4</kbd> / <kbd>A</kbd>~<kbd>D</kbd> 选答案 · <kbd>S</kbd> 朗读
       </p>
 
-      <!-- 测验板块：两个主动入口（按熟练度抽一轮 / 考本批已学词）。
-           不放进「一轮做完」的结算页，因为用户随时可能想抽一轮 —— 
-           结算页只在正好做完一轮时才看得到。 -->
+      <!-- 测验板块：**只有一个**主动入口（2026-12-02）。
+           口径：从已学过的 N 个里抽最生疏的 drawCount 个，抽完就考。
+           旧的「按熟练度抽一轮 / 测验这一批」并排时一个抽 55、一个抽 10，
+           界面上没法解释这两个数字，已撤掉批测那个入口（批测只在学习结算页）。 -->
       <div class="quiz-bar" id="quizBar" hidden>
-        <button class="btn primary" id="barDraw">按熟练度抽一轮<small id="barDrawHint"></small></button>
-        <button class="btn" id="barBatch">测验这一批<small id="barBatchHint"></small></button>
+        <button class="btn primary" id="barDraw"><span id="barDrawLabel">重抽最生疏的 20 题</span><small id="barDrawHint"></small></button>
       </div>
     </section>
 
@@ -175,10 +175,10 @@
       <div class="done-grid" id="doneGrid"></div>
       <div class="done-actions">
         <button class="btn primary" id="doneMore">再来一轮</button>
-        <!-- 学完一批后：立刻考这一批（用户要求「看一遍新词后可以立马过一遍」） -->
-        <button class="btn primary" id="doneBatchQuiz">测验这一批</button>
-        <!-- 按熟练度×遗忘加权抽取，从已学过的词里抽一轮 -->
-        <button class="btn" id="doneDraw">按熟练度抽一轮</button>
+        <!-- 学完一批后：把刚学的这一批立刻再过一遍（用户要求「看一遍新词后可以立马过一遍」） -->
+        <button class="btn primary" id="doneBatchQuiz">把刚学的这一批再过一遍</button>
+        <!-- 从已学过的词里抽最生疏的 drawCount 个 -->
+        <button class="btn" id="doneDraw">抽最生疏的 20 题</button>
         <button class="btn" id="doneMistakes">只刷错词</button>
         <button class="btn" id="doneStats">看统计</button>
         <!-- 测验板块空态（还没学过词）的唯一动作：带去学习板块 -->
@@ -225,7 +225,10 @@
       <h3 class="panel-sub">学习节奏</h3>
       <div class="settings">
         <label><span id="lblNew">每日新词上限</span> <input type="number" id="setNew" min="0" max="200" step="5"></label>
-        <label><span id="lblReview">每日复习上限</span> <input type="number" id="setReview" min="0" max="1000" step="20"></label>
+        <!-- 一轮抽多少（2026-12-02）：取代旧的「每日复习上限」。
+             旧名字看着像"一天最多复习多少"，实际只被当成一轮的长度用，
+             而且和新机制「抽最生疏的 N 个」叠在一起时，界面上的数字解释不清。 -->
+        <label><span id="lblDraw">每轮抽取数量</span> <input type="number" id="setDraw" min="1" max="200" step="5"></label>
         <label>答对后的记忆停顿
           <select id="setMemorize">
             <option value="0">手动（我自己按空格）</option>
@@ -253,7 +256,7 @@
             <option value="off">从不出</option>
           </select>
         </label>
-        <label class="chk"><input type="checkbox" id="setDueQueue"> 用旧的「到期队列」组织复习（关闭则按熟练度抽取）</label>
+        <label class="chk"><input type="checkbox" id="setDueQueue"> 用旧的「到期队列」组织复习（关闭则抽最生疏的 N 个）</label>
         <label class="chk"><input type="checkbox" id="setTimeGate"> 选择题答得慢也算「模糊」</label>
       </div>
 

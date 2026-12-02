@@ -245,7 +245,7 @@ const A0 = JSON.parse(await evalJs(`JSON.stringify((() => {
     drawHidden: document.getElementById('doneDraw').hidden,
     goLearnShown: !document.getElementById('doneGoLearn').hidden,
     drawDisabled: document.getElementById('barDraw').disabled,
-    batchDisabled: document.getElementById('barBatch').disabled,
+    drawLabel: document.getElementById('barDrawLabel').textContent,
     drawHint: document.getElementById('barDrawHint').textContent,
     quizBarShown: !document.getElementById('quizBar').hidden,
   };
@@ -255,8 +255,8 @@ check("调试句柄已装配", A0.hasHandle === true);
 check("首屏落在测验板块", A0.mode === "quiz", `mode=${A0.mode}`);
 check("空态标题=「还没有学过的词」", A0.title === "还没有学过的词", A0.title);
 check("空态文案说清下一步（去学习板块学新词）", A0.text.includes("学习"), A0.text);
-check("两个测验入口都禁用", A0.drawDisabled && A0.batchDisabled && A0.quizBarShown,
-  `draw=${A0.drawDisabled} batch=${A0.batchDisabled}`);
+check("测验入口条禁用（还没学过词）", A0.drawDisabled === true && A0.quizBarShown === true,
+  `draw=${A0.drawDisabled} label=${A0.drawLabel}`);
 check("没有「开始一轮」死按钮", A0.moreHidden === true);
 check("结算面板的两个测验死按钮也都藏掉", A0.batchQuizHidden && A0.drawHidden,
   `batchQuiz=${A0.batchQuizHidden} draw=${A0.drawHidden}`);
@@ -336,7 +336,7 @@ await seedAndReload({
   cards: { [W]: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 2, c: 2, k: 2, fd: dayNum() - 9, ld: dayNum() - 2, bd: 0, ms: 9000, t: dayNum() - 5 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, autoSpeak: false, showPos: true },
 });
 const C = await api();
 console.log("     ", JSON.stringify({ type: C.type, opts: C.optTexts.length, idx: C.answerIndex, badge: C.typeBadge }));
@@ -381,7 +381,7 @@ await seedAndReload({
   cards: { [W]: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 2, c: 2, k: 2, fd: dayNum() - 9, ld: dayNum() - 2, bd: 0, ms: 9000, t: dayNum() - 5 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, autoSpeak: false, showPos: true },
 });
 // 第一遍：故意选错
 const wrongIdx = await evalJs(`(() => { const s = window.__cvt.stateInfo(); return (s.answerIndex + 1) % s.optionCount; })()`);
@@ -424,7 +424,7 @@ await seedAndReload({
   cards: { [W]: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "spell", timeGate: true, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "spell", timeGate: true, autoSpeak: false, showPos: true },
 });
 const F = await api();
 check("题型是拼写", F.type === "spell", `type=${F.type}`);
@@ -477,7 +477,7 @@ const seedTwo = (memorizeMs) => ({
   },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs, autoSpeak: false, showPos: true },
 });
 // 默认（memorizeMs = 0）：答对后应该**一直**停在答案上，等我自己按
 await seedAndReload(seedTwo(0));
@@ -597,9 +597,9 @@ const seedOnlyTips = `(() => {
     localStorage.setItem('cvt:v2:book:cet6:progress', JSON.stringify({
       version: 2, cards: cards, mistakes: [], days: {}, streak: 0, lastDay: '',
       types: { en2cn: {a:0,c:0,ms:0}, cn2en: {a:0,c:0,ms:0}, spell: {a:0,c:0,ms:0} },
-      settings: { newPerDay: 500, reviewPerDay: 0, quizTypes: 'mix', timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true }
+      settings: { newPerDay: 500, drawCount: 0, quizTypes: 'mix', timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true }
     }));
-    localStorage.setItem('cvt:v2:settings', JSON.stringify({ newPerDay: 500, reviewPerDay: 0, quizTypes: 'mix', timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true }));
+    localStorage.setItem('cvt:v2:settings', JSON.stringify({ newPerDay: 500, drawCount: 0, quizTypes: 'mix', timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true }));
   } catch (e) { window.__seedErr = String(e); }
 })();`;
 const inj4 = await send("Page.addScriptToEvaluateOnNewDocument", { source: seedOnlyTips });
@@ -667,7 +667,7 @@ await seedAndReload({
   cards: { [NO_TIP_WORD]: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
 });
 const noTipWordNow = await evalJs(`window.__cvt.stateInfo().word`);
 check("队列里确实有这个词（说明种子生效）", noTipWordNow === NO_TIP_WORD, `${noTipWordNow} vs ${NO_TIP_WORD}`);
@@ -700,7 +700,7 @@ await seedAndReload({
   cards: { statistics: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
 });
 const idxTip = await evalJs(`window.__cvt.stateInfo().answerIndex`);
 await evalJs(`document.querySelectorAll('.opt')[${idxTip}].click()`);
@@ -727,7 +727,7 @@ await seedAndReload({
   cards: { dignity: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
 });
 const G5 = await evalJs(`({
   hidden: document.getElementById('fixNote').hidden,
@@ -749,7 +749,7 @@ await seedAndReload({
   cards: { overhang: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
 });
 const G5b = await evalJs(`document.getElementById('fixNote').hidden`);
 check("未修正的条目不显示这块提示", G5b === true, `hidden=${G5b}`);
@@ -803,7 +803,7 @@ await seedAndReload({
   cards: { [JW]: { s: 2, i: 5, e: 2.5, d: dayNum() - 1, r: 3, l: 0, a: 0, c: 0, k: 0, fd: 0, ld: 0, bd: 0, ms: 0, t: 0 } },
   mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 0, reviewPerDay: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 0, drawCount: 50, quizTypes: "en2cn", timeGate: false, memorizeMs: 0, autoSpeak: false, showPos: true },
 });
 const jIdx = await evalJs(`window.__cvt.stateInfo().answerIndex`);
 await evalJs(`document.querySelectorAll('.opt')[${jIdx}].click()`);
@@ -914,7 +914,7 @@ const seeded = {
   mistakes: seedCards.slice(200, 223).map(([w]) => w),
   days: seedDays, streak: 14, lastDay: tk(0),
   types: { en2cn: { a: 400, c: 350, ms: 2_600_000 }, cn2en: { a: 200, c: 130, ms: 2_400_000 }, spell: { a: 80, c: 34, ms: 1_600_000 } },
-  settings: { newPerDay: 20, reviewPerDay: 200, quizTypes: "mix", timeGate: true, memorizeMs: 0, autoSpeak: false, showPos: true },
+  settings: { newPerDay: 20, drawCount: 200, quizTypes: "mix", timeGate: true, memorizeMs: 0, autoSpeak: false, showPos: true },
 };
 await seedAndReload(seeded);
 await evalJs(`document.querySelector('.mode-btn[data-mode="stats"]').click()`);
@@ -1161,25 +1161,23 @@ const quizBarRow = JSON.parse(await evalJs(`(async () => {
   await new Promise(r => setTimeout(r, 600));
   const card = document.getElementById('card');
   const draw = document.getElementById('barDraw');
-  const batch = document.getElementById('barBatch');
   const vis = (el) => el && !el.hidden && el.getBoundingClientRect().width > 0;
-  if (!card || card.hidden || !vis(draw) || !vis(batch)) {
+  if (!card || card.hidden || !vis(draw)) {
     return JSON.stringify({ skip: true, why: '测验入口条或卡片不可见' });
   }
   const cl = card.getBoundingClientRect();
   const dl = draw.getBoundingClientRect();
-  const br = batch.getBoundingClientRect();
   return JSON.stringify({
-    drawLeft: Math.round(dl.left), cardLeft: Math.round(cl.left),
-    batchRight: Math.round(br.right), cardRight: Math.round(cl.right),
+    drawLeft: Math.round(dl.left), drawRight: Math.round(dl.right),
+    cardLeft: Math.round(cl.left), cardRight: Math.round(cl.right),
   });
 })()`, true));
 check("⭐ 窄屏下测验入口条撑满卡片宽度",
   quizBarRow.skip ? true
     : (Math.abs(quizBarRow.drawLeft - quizBarRow.cardLeft) <= 4
-      && Math.abs(quizBarRow.batchRight - quizBarRow.cardRight) <= 4),
+      && Math.abs(quizBarRow.drawRight - quizBarRow.cardRight) <= 4),
   quizBarRow.skip ? `跳过（${quizBarRow.why}）`
-    : `barDraw.left=${quizBarRow.drawLeft} card.left=${quizBarRow.cardLeft} barBatch.right=${quizBarRow.batchRight} card.right=${quizBarRow.cardRight}`);
+    : `barDraw.left=${quizBarRow.drawLeft} card.left=${quizBarRow.cardLeft} barDraw.right=${quizBarRow.drawRight} card.right=${quizBarRow.cardRight}`);
 
 /*
  * 独占推进按钮 == 卡片宽度（2026-11-02 用户报告：手机上「下一个」「记住了，开始学」
@@ -1315,21 +1313,23 @@ check("朗读分发：有 speechSynthesis 时走它（不误调原生桥）",
 check("原生桥 speak() 可被正常调用（壳的兜底通道可用）",
   speakDispatch.nativeCallable === true);
 
-/* ---------- Q. 熟练度模型与加权抽取（v3 主线） ---------- */
-console.log("\n--- Q. 熟练度 / 遗忘曲线 / 加权抽取 ---");
+/* ---------- Q. 熟练度模型与「抽最生疏的 N 个」（2026-12-02 主线） ---------- */
+console.log("\n--- Q. 熟练度 / 遗忘曲线 / 抽最生疏的 N 个 ---");
 /*
- * 这是 2026-10-30 新机制的核心，必须钉死，因为它决定了"抽哪些词给我考"：
+ * 这条决定了"抽哪些题给我考"，必须钉死：
  *   ① 没见过 = 熟练度 0
  *   ② 遗忘曲线：距上次接触越久，有效熟练度越低（单调递减）
  *   ③ 答对 → 熟练度上升、计时归零
  *   ④ 答错 → 熟练度下降、计时**也**归零（用户明确要求"时间归为0"）
- *   ⑤ 抽取权重与熟练度反比：越生疏权重越大
- *   ⑥ 抽取确实按权重偏向生疏词（统计判据，不是单次抽样）
+ *   ⑤ 抽取 = 池子里**有效熟练度最低的 N 个**，顺序由生到熟
+ *   ⑥ 同一份数据连抽多次结果完全一致 —— 2026-12-02 起不再是加权随机
+ *      （旧 `w=(1-eff)^2.5+0.03` 每轮抽到的集合都在变，用户看着 55 / 10
+ *       两个数字反推不出规则，这正是本轮要消掉的歧义）
  */
 /*
  * 铺一批**可控**的卡：5 个"很熟且今天见过" + 15 个"很生疏且 30 天没见"。
- * 为什么要造这种极端分布：⑥ 那条统计判据要有明确预期，
- * 拿一堆随机数据去比两个随机组，验不出"真的按权重抽"。
+ * 为什么要造这种极端分布：⑤ 的预期要唯一 —— 抽 5 个时**一个熟词都不许进**。
+ * 拿一堆随机数据去比两个随机组，验不出"真的按最低熟练度取"。
  * 前 20 个词取自词库真实存在的前缀（见下方 V3_WORDS 与 check 里的 learnedCount）。
  */
 const V3_WORDS = [
@@ -1354,7 +1354,7 @@ await seedAndReload((() => {
     version: 2,
     cards, mistakes: [], days: {}, streak: 0, lastDay: '',
     types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-    settings: {},
+    settings: { newPerDay: 0, drawCount: 7, useDueQueue: false },
   };
 })());
 
@@ -1367,49 +1367,77 @@ const fr = JSON.parse(fresh);
 check("抽取接口可用且返回数组", fr.sampled === true);
 check("抽取池 = 已学过的词（20 张卡）", fr.learned === 20, `learnedCount=${fr.learned}`);
 
-// ②③④ 用真实词走一遍：直接读 profOf / effProfOf
-const profProbe = await evalJs(`(() => {
-  const out = {};
-  const samples = window.__cvt.sampleByProficiency(5);
-  const w = samples[0];
-  out.hasSamples = samples.length === 5;
-  out.weights = samples.map((x) => window.__cvt.drawWeightOf(x));
-  out.profs = samples.map((x) => window.__cvt.profOf(x));
-  // 权重与有效熟练度必须反比：熟练度高 ⇒ 权重低
-  const pairs = samples.map((x) => ({ w: window.__cvt.drawWeightOf(x), e: window.__cvt.effProfOf(x) }));
-  pairs.sort((a, b) => a.e - b.e);
-  out.monotone = pairs.every((p, i) => i === 0 || p.w <= pairs[i - 1].w + 1e-9);
-  out.pairs = pairs;
-  return JSON.stringify(out);
+// ② 抽 5 个 = 有效熟练度最低的 5 个（极端分布下：5 个熟词一个都不该进）
+const weakest = await evalJs(`(() => {
+  const hot = ${JSON.stringify(V3_WORDS.slice(0, 5))};
+  const picks = window.__cvt.sampleByProficiency(5);
+  const effs = picks.map((w) => window.__cvt.effProfOf(w));
+  const asc = effs.every((e, i) => i === 0 || e >= effs[i - 1] - 1e-9);
+  return JSON.stringify({
+    picks, effs, asc,
+    hotHit: picks.filter((w) => hot.includes(w)).length,
+    drawCount: window.__cvt.drawCountOf(),
+  });
 })()`);
-const pp = JSON.parse(profProbe);
-check("能从已学过的词里抽到样本", pp.hasSamples === true);
-check("⭐ 抽取权重与熟练度反比（越熟权重越小）", pp.monotone === true,
-  JSON.stringify(pp.pairs.slice(0, 3)));
+const wk = JSON.parse(weakest);
+check("能从已学过的词里抽到样本", wk.picks.length === 5, `抽到 ${wk.picks.length} 个`);
+check("⭐ 抽 5 个 = 有效熟练度最低的 5 个（熟词一个都不进）", wk.hotHit === 0,
+  `熟词命中 ${wk.hotHit} 个；effective=${JSON.stringify(wk.effs)}`);
+check("⭐ 抽出顺序 = 由生到熟（有效熟练度升序）", wk.asc === true, JSON.stringify(wk.effs));
+check("设置里的「每轮抽取数量」读得到（drawCount）", wk.drawCount === 7, `drawCount=${wk.drawCount}`);
 
-// ⑤ 统计判据：反复抽样，生疏词被抽中的频率显著高于熟练词
-const statProbe = await evalJs(`(() => {
-  // 取若干"较熟"与"较生疏"的词各一组，比较它们在多次抽样中的出现率
-  const all = window.__cvt.sampleByProficiency(200);
-  const withEff = all.map((w) => ({ w, e: window.__cvt.effProfOf(w) }))
-    .sort((a, b) => a.e - b.e);
-  const lowN = Math.max(1, Math.floor(withEff.length / 4));
-  const low = new Set(withEff.slice(0, lowN).map((x) => x.w));          // 最生疏 1/4
-  const high = new Set(withEff.slice(-lowN).map((x) => x.w));           // 最熟 1/4
-  let lowHit = 0, highHit = 0;
-  const ROUNDS = 400;
-  for (let i = 0; i < ROUNDS; i++) {
-    const pick = window.__cvt.sampleByProficiency(1)[0];
-    if (low.has(pick)) lowHit++;
-    if (high.has(pick)) highHit++;
-  }
-  return JSON.stringify({ lowN, highN: high.size, lowHit, highHit, rounds: ROUNDS,
-    lowRate: +(lowHit / ROUNDS).toFixed(3), highRate: +(highHit / ROUNDS).toFixed(3) });
+// ③ 确定性：同一份数据连抽 3 次，结果必须一模一样
+const det = await evalJs(`(() => {
+  const a = window.__cvt.sampleByProficiency(5).join(',');
+  const b = window.__cvt.sampleByProficiency(5).join(',');
+  const c = window.__cvt.sampleByProficiency(5).join(',');
+  return JSON.stringify({ same: a === b && b === c, a });
 })()`);
-const sp = JSON.parse(statProbe);
-check("⭐ 生疏词被抽中的频率高于熟练词（加权抽取真的生效）",
-  sp.lowRate > sp.highRate,
-  `生疏组 ${sp.lowRate} vs 熟练组 ${sp.highRate}（各 ${sp.lowN} 词，抽 ${sp.rounds} 次）`);
+const dt = JSON.parse(det);
+check("⭐ 连抽 3 次结果一致（不是随机抽）", dt.same === true, dt.a);
+
+// ④ 越界：请求数超过池子 → 返回池子全部，且不重复
+const over = await evalJs(`(() => {
+  const all = window.__cvt.sampleByProficiency(200);
+  return JSON.stringify({ n: all.length, uniq: new Set(all).size, learned: window.__cvt.learnedCount() });
+})()`);
+const ov = JSON.parse(over);
+check("请求数超过池子时返回全部且不重复",
+  ov.n === ov.learned && ov.uniq === ov.n, `n=${ov.n} uniq=${ov.uniq} learned=${ov.learned}`);
+
+/*
+ * ⑤ 真实入口：进测验板块即自动抽一轮，条数 = min(drawCount, 已学数)。
+ * 「重抽」按钮给出的必须还是同一批 —— 确定性是这轮的核心承诺，
+ * 也是旧机制做不到的事（旧版每点一次都换一批，用户没法解释抽题依据）。
+ */
+const uiDraw = await evalJs(`(async () => {
+  document.querySelector('.mode-btn[data-mode="quiz"]').click();
+  await new Promise((r) => setTimeout(r, 500));
+  const q1 = window.__cvt.queueSnapshot().queue.map((x) => x.word);
+  const label = document.getElementById('barDrawLabel').textContent;
+  const bar = document.getElementById('barDraw');
+  const disabled = bar.disabled;
+  bar.click();
+  await new Promise((r) => setTimeout(r, 500));
+  const q2 = window.__cvt.queueSnapshot().queue.map((x) => x.word);
+  const effs = q1.map((w) => window.__cvt.effProfOf(w));
+  return JSON.stringify({
+    q1, q2, label, disabled, effs,
+    drawCount: window.__cvt.drawCountOf(),
+    learned: window.__cvt.learnedCount(),
+    asc: effs.every((e, i) => i === 0 || e >= effs[i - 1] - 1e-9),
+  });
+})()`);
+const ud = JSON.parse(uiDraw);
+check("进测验板块即自动抽一轮，条数 = min(每轮抽取数量, 已学数)",
+  ud.q1.length === Math.min(ud.drawCount, ud.learned),
+  `队列 ${ud.q1.length} / drawCount ${ud.drawCount} / 已学 ${ud.learned}`);
+check("⭐ 一轮就是最生疏的那几个，顺序由生到熟", ud.asc === true, JSON.stringify(ud.effs));
+check("⭐ 「重抽」给出的还是同一批（确定性）",
+  ud.q2.length === ud.q1.length && ud.q2.every((w, i) => w === ud.q1[i]),
+  `重抽 ${ud.q2.length} 题`);
+check("按钮文案写明抽几个（不再只说「按熟练度抽一轮」）",
+  ud.label.includes(String(Math.min(ud.drawCount, ud.learned))), ud.label);
 
 // ⑥ 答对/答错对熟练度与计时的影响（走真实 UI 作答，再读存档值）
 const ruleProbe = await evalJs(`(() => {
@@ -1430,9 +1458,9 @@ check("⭐ 有效熟练度 ≤ 存档熟练度（衰减只会往下）", rp.befo
  * 直接调 updateProficiency() 不算数，要证明"点答案按钮之后卡片上的 p/lt 确实变了"。
  *
  * 怎么把指定的词变成当前题：**不要**靠遍历队列去"撞"它 ——
- * 队列是加权随机生成的，撞不到很正常，那样写出来的失败是测试的问题不是产品的问题。
+ * 队列是抽出来的，撞不到很正常，那样写出来的失败是测试的问题不是产品的问题。
  * 改用确定性做法：直接改写 localStorage 把该词设成唯一到期卡，
- * 并把 reviewPerDay 调小，使 buildQueue 只可能选中它。
+ * 并把「每轮抽取数量」调成 1，使 buildQueue 只可能选中它。
  */
 async function answerOneAndRead(word, correct) {
   await seedAndReload((() => {
@@ -1448,7 +1476,7 @@ async function answerOneAndRead(word, correct) {
     return {
       version: 2, cards, mistakes: [], days: {}, streak: 0, lastDay: '',
       types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-      settings: { newPerDay: 0, reviewPerDay: 1, useDueQueue: false, quizTypes: 'en2cn' },
+      settings: { newPerDay: 0, drawCount: 1, useDueQueue: false, quizTypes: 'en2cn' },
     };
   })());
 
@@ -1504,90 +1532,100 @@ if (wrongAns.mismatch) {
 }
 
 /*
- * ⑧ 整批测验入口：学完一批后，「测验这一批」只能考本批学过的词。
+ * ⑧ 「把刚学的这一批再过一遍」：只能考本批学过的词。
  *
- * ⚠️ 三个前提（都在本轮踩过）：
+ * 2026-12-02 起这个入口**只在学习板块「这一轮做完了」的结算页**上
+ * （测验板块只剩「抽最生疏的 N 个」一个入口，旧的常驻 #barBatch 已删）。
+ * 所以这条测试必须真的把一批学完、把队列走完，让结算页出现，再点 doneBatchQuiz。
+ *
+ * ⚠️ 三个前提（2026-10-30 那轮踩过，现在仍然成立）：
  *   ① 必须**自己铺干净状态**：上面的测试为了把队列压成单个到期词把 newPerDay
  *      设成了 0，留到现在会得到"本批 0 个新词"的假红；
- *   ② **批次属于「学习」板块**：2026-10-30 拆板块后，测验板块只排复习题、
- *      一个学习卡都不出，所以在测验板块读 batchWords 必然是空的。
- *      要点「测验这一批」这个入口，得先在**学习板块**攒出一批新词；
+ *   ② **批次属于「学习」板块**：测验板块只排复习题、一个学习卡都不出，
+ *      在那边读 batchWords 必然是空的；
  *   ③ 必须先真的把这一批学会 —— batchWords 装的是"待学的新词"，
  *      没学过就没有卡片，quizCurrentBatch 会诚实提示"这一批还没有学过的词"。
  */
 await seedAndReload({
   version: 2, cards: {}, mistakes: [], days: {}, streak: 0, lastDay: "",
   types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 20, reviewPerDay: 50, useDueQueue: false },
+  settings: { newPerDay: 20, drawCount: 50, useDueQueue: false },
 });
-// ② 在**学习板块**攒出一批（这里才是排新词的地方）
-const batchQuiz = await evalJs(`(async () => {
+// ① 批大小这条单独验（不掺杂"走完队列"的时间成本）
+const batchSizeProbe = await evalJs(`(async () => {
   document.querySelector('.mode-btn[data-mode="learn"]').click();
   await new Promise(r => setTimeout(r, 400));
   const info = window.__cvt.batchInfo();
   return JSON.stringify({ batchSize: info.size, words: info.words.length });
 })()`);
-const bq = JSON.parse(batchQuiz);
+const bq = JSON.parse(batchSizeProbe);
 check("批次信息可读（本批新词非空）", bq.words > 0, `本批 ${bq.words} 个新词`);
 check("⭐ 一批 20 词（用户要求）", bq.batchSize === 20, `size=${bq.batchSize}`);
 
-// 点「测验这一批」：队列必须恰好是本批那些词
 /*
- * ⚠️ 两个坑（本轮都踩过，写下来免得下次再犯）：
+ * ② 入口语义用小批（4 个）：这条验的是"只考本批、条数 = 本批已学数"，
+ *    不是批大小（上一行已经钉过 20）。小批能把 8 张卡全部走完，
+ *    而 20 个词要 40 张卡 —— 只是为了等结算页出现，没必要。
+ */
+await seedAndReload({
+  version: 2, cards: {}, mistakes: [], days: {}, streak: 0, lastDay: "",
+  types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
+  settings: { newPerDay: 4, drawCount: 50, useDueQueue: false },
+});
+
+// 点结算页的「把刚学的这一批再过一遍」：队列必须恰好是本批那些词
+/*
+ * ⚠️ 两个坑（2026-10-30 踩过，改入口后仍然适用）：
  *   ① 按钮平时是 hidden（showDone 里按情境显隐），对 hidden 元素 click() 不触发；
  *   ② 更根本的是：**必须先真的把这一批学会**。batchWords 里装的是"待学的新词"，
  *      没学过就没有卡片，quizCurrentBatch 会诚实地提示"这一批还没有学过的词"。
- *      所以这里先逐个点「记住了，开始学」，再点入口。
  */
 const batchRun = await evalJs(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  document.querySelector('.mode-btn[data-mode="learn"]').click();
+  await wait(400);
   const before = window.__cvt.batchInfo().words.slice();
 
-  // 把本批的每个新词都学掉（走真实 UI：点「记住了，开始学」）
-  for (let i = 0; i < before.length + 5; i++) {
+  // 把整条学习队列走完（学一张 → 紧跟它自己的考题 → 下一张），直到结算页出现
+  for (let i = 0; i < 60; i++) {
+    if (!document.getElementById('done').hidden) break;
     const s = window.__cvt.stateInfo();
     const gl = document.getElementById('goLearn');
-    if (s.kind === 'learn' && gl && !gl.hidden) { gl.click(); }
-    else {
-      // 不是学习卡就推进（答当前题/下一个）
-      const gn = document.getElementById('goNext');
-      if (gn && !gn.hidden) gn.click();
-      else {
-        const dn = document.getElementById('dunnoBtn');
-        if (dn && !dn.hidden) dn.click();
-        else { const o = document.querySelectorAll('.opt'); if (o.length) o[0].click(); }
-      }
-    }
-    await new Promise(r => setTimeout(r, 260));
-    // 本批学习卡全部走完就停
-    const done = before.every((w) => !!window.__cvt.cardOf(w));
-    if (done) break;
+    if (s.kind === 'learn' && gl && !gl.hidden) { gl.click(); await wait(320); continue; }
+    const gn = document.getElementById('goNext');
+    if (gn && !gn.hidden) { gn.click(); await wait(220); continue; }
+    // 还在答题阶段：直接答对（answerIndex 是屏幕上的下标），避免答错触发重排把队列拉长
+    const opts = [...document.querySelectorAll('.opt')];
+    if (s.answerIndex >= 0 && opts[s.answerIndex]) { opts[s.answerIndex].click(); await wait(320); continue; }
+    const dn = document.getElementById('dunnoBtn');
+    if (dn && !dn.hidden) { dn.click(); await wait(320); continue; }
+    await wait(200);
   }
-  const learnedN = before.filter((w) => !!window.__cvt.cardOf(w)).length;
 
-  /*
-   * 从**测验板块的真实入口**点进去（#barBatch），而不是去戳结算页里那个按钮：
-   * 2026-10-30 拆板块后，测验板块有了常驻入口条，用户走的就是这条路。
-   * 走真实入口才算验到用户路径（结算页那个 doneBatchQuiz 是同一函数的另一个入口）。
-   */
-  document.querySelector('.mode-btn[data-mode="quiz"]').click();
-  await new Promise(r => setTimeout(r, 600));
-  const barBatch = document.getElementById('barBatch');
-  const barDisabled = barBatch.disabled;
-  barBatch.click();
-  await new Promise(r => setTimeout(r, 600));
+  const reachedDone = !document.getElementById('done').hidden;
+  const btn = document.getElementById('doneBatchQuiz');
+  const visible = !!btn && !btn.hidden;
+  if (visible) btn.click();
+  await wait(600);
   const q = window.__cvt.queueSnapshot().queue.map((x) => x.word);
   const s = new Set(before), qs = new Set(q);
   return JSON.stringify({
-    beforeN: before.length, learnedN, queueN: q.length, barDisabled,
+    beforeN: before.length, reachedDone, visible,
+    label: btn ? btn.textContent : '',
+    learnedN: before.filter((w) => !!window.__cvt.cardOf(w)).length,
+    queueN: q.length,
     onlyBatch: q.length > 0 && q.every((w) => s.has(w)),
     allCovered: before.filter((w) => !!window.__cvt.cardOf(w)).every((w) => qs.has(w)),
     mode: window.__cvt.batchInfo().mode,
   });
 })()`);
 const brun = JSON.parse(batchRun);
-check("⭐ 「测验这一批」只考本批学过的词", brun.onlyBatch === true,
+check("走完一批后落在结算页（前提）", brun.reachedDone === true,
   `队列 ${brun.queueN} 题 / 本批已学 ${brun.learnedN} 词（本批共 ${brun.beforeN}）`);
-check("「测验这一批」覆盖本批全部**已学**词", brun.allCovered === true && brun.learnedN > 0,
+check("结算页出现「把刚学的这一批再过一遍」", brun.visible === true, brun.label);
+check("⭐ 「再过一遍」只考本批学过的词", brun.onlyBatch === true,
+  `队列 ${brun.queueN} 题 / 本批已学 ${brun.learnedN} 词`);
+check("「再过一遍」覆盖本批全部**已学**词", brun.allCovered === true && brun.learnedN > 0,
   `已学 ${brun.learnedN} 个，队列 ${brun.queueN} 题`);
 // 队列条数必须等于已学词数：既不多（不会掺进池子里的其他词）也不少（每个都考）
 check("⭐ 队列条数 = 本批已学词数（既不掺词也不漏词）",
@@ -1598,7 +1636,7 @@ check("进入整批测验模式（batchMode）", brun.mode === "batchQuiz", `mod
 console.log("\n--- R. 到期队列开关（新机制 vs 旧 SRS） ---");
 /*
  * 判据：造 60 张**全部未到期**（d = 今天+30）的卡，两种模式下能抽到的题数必须不同 ——
- *   useDueQueue=false（默认，新机制）：未到期也抽（按熟练度加权）
+ *   useDueQueue=false（默认，新机制）：未到期也抽（抽最生疏的 N 个）
  *   useDueQueue=true （旧队列）      ：只抽 d <= 今天，未到期一个都不抽
  * 只验"开关能存"是不够的：必须验它**真的改变了抽题范围**，否则开关是摆设。
  */
@@ -1626,7 +1664,7 @@ async function queueUnderDueSwitch(useDue) {
     return {
       version: 2, cards, mistakes: [], days: {}, streak: 0, lastDay: "",
       types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-      settings: { newPerDay: 0, reviewPerDay: 200, useDueQueue: useDue },
+      settings: { newPerDay: 0, drawCount: 200, useDueQueue: useDue },
     };
   })();
   await seedAndReload(prog);
@@ -1639,7 +1677,7 @@ async function queueUnderDueSwitch(useDue) {
 
 const dueOff = await queueUnderDueSwitch(false);
 const dueOn = await queueUnderDueSwitch(true);
-check("⭐ 默认（新机制）：未到期的词照样按熟练度抽",
+check("⭐ 默认（新机制）：未到期的词照样按最生疏抽",
   dueOff.learned > 0 && dueOff.quizN > 0,
   `可抽 ${dueOff.learned} 词，队列 ${dueOff.quizN} 题`);
 check("⭐ 开启旧队列后：未到期的词一个都不抽",
@@ -1666,7 +1704,7 @@ const richProg = {
   days: { "2026-01-01": { n: 5, ok: 4, bad: 1 } },
   streak: 3, lastDay: "2026-01-01",
   types: { en2cn: { a: 5, c: 4, ms: 1000 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
-  settings: { newPerDay: 7, reviewPerDay: 33, memorizeMs: 5000, showPos: false, useDueQueue: true },
+  settings: { newPerDay: 7, drawCount: 33, memorizeMs: 5000, showPos: false, useDueQueue: true },
 };
 
 /** 铺"什么都有"的数据 → 进设置板块 → 点某按钮（复选确认后）→ 读回存储 */

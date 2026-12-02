@@ -57,7 +57,7 @@ const EASE_MIN = 1.3, EASE_MAX = 2.8;
  * package.json 不在其中，fetch 必然 404。所以这里留一份副本，
  * 由人负责与 package.json 同步（`npm run verify` 的门禁会比对，见 check_launcher）。
  */
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.1.2';
 
 const STATE = { NEW: 0, LEARNING: 1, REVIEW: 2 };
 const STATE_LABEL = { 0: '新词', 1: '学习中', 2: '复习中' };
@@ -111,7 +111,7 @@ const MASTER_STREAK = 3;
 /**
  * 一批多少个新词。
  * 用户 2026-10-30 明确要求 **20 词一批**：看一遍新词后可以立马过一遍这一批，
- * 再按熟练度抽取做整体测验。
+ * 再去测验板块抽「最生疏的 N 个」（N 见 settings.drawCount）。
  */
 const BATCH_SIZE = 20;
 
@@ -153,7 +153,14 @@ function normTyped(s) {
 
 /* ---------------- 存储 ---------------- */
 const DEFAULT_SETTINGS = {
-  newPerDay: 20, reviewPerDay: 200,
+  newPerDay: 20,
+  /*
+   * 每轮抽多少题（「抽最生疏的 N 个」的 N）。词库与题库共用，默认 20。
+   * 2026-12-02 替换掉旧的 `reviewPerDay`（每日复习上限=200）：
+   * 旧名字听着像"一天最多复习多少"，实际只被当成一轮的长度用，
+   * 而且和「按熟练度加权随机」叠在一起，用户根本看不出 55 是怎么来的。
+   */
+  drawCount: 20,
   quizTypes: 'mix', timeGate: true,
   memorizeMs: 0,             // 答对后的记忆停顿；0 = 手动（等你按空格）
   autoSpeak: false, showPos: true,
@@ -161,8 +168,8 @@ const DEFAULT_SETTINGS = {
   // 手机上拼写要弹软键盘，见 spellAllowed() 的说明。
   spellOnTouch: 'auto',
   // v3（2026-10-30）：是否用旧的「到期队列」组织复习。
-  //   false（默认）= 新机制：从已学过的词里按 熟练度×遗忘 加权随机抽
-  //   true         = 经典 SRS：只抽 d <= 今天 的到期词
+  //   false（默认）= 主线：从已学过的词里抽**最生疏的 drawCount 个**
+  //   true         = 经典 SRS：只抽 d <= 今天 的到期词（条数同样受 drawCount 限制）
   useDueQueue: false,
 };
 
@@ -540,50 +547,29 @@ function profLabel(p) {
 }
 
 /**
- * 抽中权重：熟练度越低越容易被抽中（与熟练度反比），并随"久未接触"继续放大。
+ * 「最生疏的 n 个」：按**有效熟练度升序**取前 n，同分时更久没碰的排前面。
  *
- * 形式：w = (1 - eff)^POWER + FLOOR
- *   - eff=0（陌生）权重 ≈ 1；eff=1（很熟）权重 ≈ FLOOR（仍留一点，不是永不被抽）
- *   - POWER > 1 让"很生疏"和"有点生疏"拉开差距
- * 不用 exp 而用幂次：幂次在 eff→1 时行为更可控，且不依赖浮点指数。
+ * 为什么按有效熟练度（`effProf`，即熟练度 × 遗忘衰减）而不是存档熟练度：
+ * 一个月前背得滚瓜烂熟的词，现在未必还记得 —— 只有含衰减的量才说得上"现在有多生疏"。
  *
- * 参数取 POWER=2.5 / FLOOR=0.03（用户 2026-10-30 选定）：
- * 实测生疏组抽中率约是熟词的 2.4 倍（1.58× vs 0.67×），
- * 既保证复习重点，又不至于把熟词饿死（FLOOR 保证它们仍有 3% 的底权重）。
- * 初值是 POWER=1.6 / FLOOR=0.06，区分度只有 1.23× —— 太均匀，"忘了的词抽不到"。
- */
-const DRAW_POWER = 2.5;
-const DRAW_FLOOR = 0.03;
-
-function drawWeight(card, today = localDayNum()) {
-  const eff = effProf(card, today);
-  return Math.pow(1 - eff, DRAW_POWER) + DRAW_FLOOR;
-}
-
-/**
- * 按权重随机抽 n 个（不放回）。
- * @param {string[]} words 候选词
+ * 为什么是**确定性取前 n**，而不是按权重随机抽（2026-12-02 改的口径）：
+ * 旧的 `w = (1-eff)^2.5 + 0.03` 加权随机，每轮抽到的集合都在变，
+ * 用户看着 55 / 10 两个数字根本反推不出抽题规则。
+ * 取最低的 n 个，规则一句话说得清；而且答对后熟练度上升会自然退出前 n，
+ * 队列自己往前滚，不会卡死在同几道题上（这一点靠"熟练度只增不减"保证）。
+ *
+ * @param {string[]} words 候选（调用方负责只传「已学过的」）
  * @param {number} n 抽几个
- * @returns {string[]} 抽中的词（顺序即抽取顺序）
+ * @returns {string[]} 抽中的词，**顺序 = 由生到熟**
  */
-function weightedSample(words, n, today = localDayNum()) {
-  const pool = words.map((w) => ({ w, weight: drawWeight(getCard(w), today) }));
-  const out = [];
-  const count = Math.min(n, pool.length);
-  for (let i = 0; i < count; i++) {
-    let total = 0;
-    for (const it of pool) total += it.weight;
-    if (total <= 0) break;
-    let r = Math.random() * total;
-    let hit = pool.length - 1;
-    for (let j = 0; j < pool.length; j++) {
-      r -= pool[j].weight;
-      if (r <= 0) { hit = j; break; }
-    }
-    out.push(pool[hit].w);
-    pool.splice(hit, 1);          // 不放回：一次测验里同一个词不出两次
-  }
-  return out;
+function weakestFirst(words, n, today = localDayNum()) {
+  const scored = words.map((w) => {
+    const c = getCard(w);
+    return { w, eff: effProf(c, today), lt: (c && c.lt) || 0 };
+  });
+  // 同分（常见于"同一天学、都没再碰"的一批）按 lt 升序：更久没见的先考
+  scored.sort((a, b) => (a.eff - b.eff) || (a.lt - b.lt));
+  return scored.slice(0, Math.max(0, n)).map((x) => x.w);
 }
 
 /* ---------------- 调度 ---------------- */
@@ -777,7 +763,7 @@ const state = {
   queue: [], idx: 0,
   batch: null,                // { size, index }：本批计划多少个新词、已学几个（一批一批来）
   batchWords: [],             // 本批抽中的新词（学完可就地整批测验）
-  batchMode: null,            // null=默认队列 | 'batchQuiz'（考本批）| 'draw'（按熟练度抽）
+  batchMode: null,            // null=默认队列 | 'batchQuiz'（把刚学的一批再过一遍）| 'draw'（抽最生疏的 N 个）
   phase: 'asking',            // asking | answered | learn
   question: null,
   questionStart: 0,
@@ -935,7 +921,7 @@ function syncLearnBarLabels() {
 /* ---------------- 队列 ---------------- */
 /**
  * 已学过的词 = 有卡、且不在「学习中」状态。
- * 这是新测验机制的抽取范围（用户 2026-10-30：从已学过的词里随机抽一部分）。
+ * 这是测验机制的抽取范围（2026-10-30 定：只从已学过的词里抽；2026-12-02 改为抽最生疏的 N 个）。
  * 「学习中」指答错过、还没重新掌握的词 —— 它们由本轮重排负责，不参与抽取，
  * 否则会把"刚答错的词"立刻又抽出来，变成原地打转。
  */
@@ -977,7 +963,7 @@ function buildQueue(opts = {}) {
   const newBudget = opts.onlyMistakes ? fresh.length
     : (onlyReview ? 0 : Math.max(0, st.newPerDay - learnedToday));
   const reviewBudget = opts.onlyMistakes ? learning.length + review.length
-    : (onlyNew ? 0 : st.reviewPerDay);
+    : (onlyNew ? 0 : st.drawCount);
 
   // ---- 一批一批来 ----
   // 每批固定 BATCH_SIZE 个新词，学完立刻就地考一遍，一批走完就停下看成绩。
@@ -985,9 +971,9 @@ function buildQueue(opts = {}) {
   const chosenNew = shuffle(fresh).slice(0, batchNew);
 
   /*
-   * 复习部分的两种来源（用户 2026-10-30 确认：旧的降为可在设置里切换）：
-   *   - 新模式（默认）：从**已学过的词**里按 熟练度×遗忘 加权随机抽
-   *   - 旧模式：按到期日 d <= 今天 抽（经典 SRS 队列）
+   * 复习部分的两种来源（旧的降为可在设置里切换）：
+   *   - 主线（默认）：从**已学过的词**里抽最生疏的 reviewBudget 个（= drawCount）
+   *   - 旧模式：按到期日 d <= 今天 抽（经典 SRS 队列），条数同样封顶 drawCount
    * 两者都只决定"抽哪些"；具体题型仍由 pickType 决定。
    */
   let chosenReview;
@@ -995,10 +981,10 @@ function buildQueue(opts = {}) {
     chosenReview = shuffle([...learning, ...review]).slice(0, reviewBudget);
   } else {
     const learned = learnedWords(pool).filter((w) => !learning.includes(w));
-    // 「只刷错词」时不按权重抽，直接把错词全排上（否则"只刷错词"会被抽成随机子集）
+    // 「只刷错词」时不按熟练度挑，直接把错词全排上（否则"只刷错词"会被抽成随机子集）
     chosenReview = opts.onlyMistakes
       ? [...learning, ...review].slice(0, reviewBudget)
-      : weightedSample(learned, Math.min(reviewBudget, learned.length), today);
+      : weakestFirst(learned, Math.min(reviewBudget, learned.length), today);
   }
 
   const q = [];
@@ -1045,7 +1031,7 @@ function buildQueue(opts = {}) {
  * 把界面切到「测验」视图，但**不重建队列**。
  *
  * 为什么要单独有这个函数：setMode('quiz') 会调用 buildQueue() 重新组队 ——
- * 对"测验这一批"和"按熟练度抽一轮"来说，那会把刚精心抽好的队列**直接冲掉**
+ * 对"把刚学的这一批再过一遍"和"抽最生疏的 N 个"来说，那会把刚精心抽好的队列**直接冲掉**
  * （实测：batchMode 被重置成 null、队列变回普通队列，入口看起来"点了没反应"）。
  */
 function enterQuizView(queue, batchMode) {
@@ -1070,11 +1056,15 @@ function enterQuizView(queue, batchMode) {
 }
 
 /**
- * 「学完这一批，马上考这一批」。
+ * 「把刚学的这一批再过一遍」。
  *
  * 为什么单独有这个入口：用户要的是"看一遍新词后可以**立马**过一遍新词" ——
  * 这是一个**主动动作**，不该混在自动排队里。它只考本批学过的词，
  * 且不管熟练度（刚学完，抽全部才是"过一遍"）。
+ *
+ * 入口只在**学习板块「这一轮做完」的结算页**出现：那里语境明确（刚学完这一批），
+ * 放到测验板块会变成第二个入口，和"抽最生疏的 N 个"抢同一个位置、数字还对不上
+ * （2026-12-02 用户就是被这两个数字搞糊涂的，测验板块因此只保留一个入口）。
  */
 function quizCurrentBatch() {
   const words = (state.batchWords || []).filter((w) => getCard(w));
@@ -1083,22 +1073,28 @@ function quizCurrentBatch() {
     word: w, kind: 'quiz', type: pickType(getCard(w)),
   }));
   enterQuizView(queue, 'batchQuiz');
-  toast(`开始测验这一批 ${queue.length} 个${unitOf()}`);
+  toast(`把刚学的 ${queue.length} 个${unitOf()}再过一遍`);
 }
 
 /**
- * 「按熟练度抽取」：从全部已学过的词里加权抽一轮。
- * 这是新机制的主线入口 —— 不按到期日，按"现在有多可能忘了"。
+ * 「抽最生疏的 N 个」：测验板块唯一的一轮题。
+ *
+ * N = 设置里的「每轮抽取数量」（`drawCount`，默认 20）；池子 = 全部已学过的（不含「学习中」）。
+ * 顺序 = 由生到熟，所以屏幕上第 1 张就是当前最该复习的那道。
+ *
+ * 2026-12-02 用它替换了旧的「按熟练度加权随机抽一轮」：
+ * 旧机制每轮抽到的集合随机，用户看到 55 / 10 两个数字反推不出规则，
+ * 新旧两套口径同时存在也没法用一句话解释清楚。
  */
-function quizByProficiency() {
+function quizWeakest() {
   const all = scopedWords();
   const learned = learnedWords(all);
   if (!learned.length) { toast('还没有学过的' + unitOf()); return; }
-  const n = Math.min(progress.settings.reviewPerDay, learned.length);
-  const picked = weightedSample(learned, n);
+  const n = Math.min(progress.settings.drawCount, learned.length);
+  const picked = weakestFirst(learned, n);
   const queue = picked.map((w) => ({ word: w, kind: 'quiz', type: pickType(getCard(w)) }));
   enterQuizView(queue, 'draw');
-  toast(`按熟练度抽了 ${picked.length} 个${unitOf()}`);
+  toast(`抽了最生疏的 ${picked.length} 个${unitOf()}`);
 }
 
 function summarizePool(pool) {
@@ -1614,7 +1610,7 @@ function submitAnswer(correct, extra = {}) {
 
   recordAnswer(item.word, q.type, correct, grade, elapsed);
   schedule(item.word, grade);
-  // 熟练度主线：与 schedule() 分开维护 —— 前者管"现在还记得多少"（决定抽中概率），
+  // 熟练度主线：与 schedule() 分开维护 —— 前者管"现在还记得多少"（决定谁最生疏、被优先抽中），
   // 后者管"什么时候再问"（旧到期队列用，可选）。
   updateProficiency(getCard(item.word), grade);
   bumpDay(correct ? 'ok' : 'bad');
@@ -1980,16 +1976,17 @@ function showDone() {
     <div><b>${progress.streak || 0}</b><i>连续天数</i></div>`;
   $('doneMore').textContent = total === 0 ? '开始一轮' : (state.batch?.size > 0 ? '再来一批' : '再来一轮');
 
-  // 新机制的两个入口按情境显示（不是一直摊着，避免按钮墙）：
-  //   「测验这一批」—— 只在刚学完一批新词后有意义
-  //   「按熟练度抽一轮」—— 只要有学过的词就能用
+  // 结算页的两个入口按情境显示（不是一直摊着，避免按钮墙）：
+  //   「把刚学的这一批再过一遍」—— 只在刚学完一批新词后有意义（按钮写明"刚学的哪一批"）
+  //   「抽最生疏的 N 个」—— 只要有学过的词就能用
   // （learnedN 已在函数开头算过，这里不重复。）
   const batchN = (state.batchWords || []).filter((w) => getCard(w)).length;
   const inBatchQuiz = state.batchMode === 'batchQuiz';
   $('doneBatchQuiz').hidden = !(batchN > 0 && !inBatchQuiz);
-  $('doneBatchQuiz').textContent = `测验这一批（${batchN} ${unitOf()}）`;
+  $('doneBatchQuiz').textContent = `把刚学的这 ${batchN} 个${unitOf()}再过一遍`;
+  const drawN = Math.min(progress.settings.drawCount, learnedN);
   $('doneDraw').hidden = learnedN === 0;
-  $('doneDraw').textContent = `按熟练度抽一轮（已学 ${learnedN} ${unitOf()}）`;
+  $('doneDraw').textContent = `抽最生疏的 ${drawN} 个${unitOf()}（已学 ${learnedN}）`;
   $('doneMistakes').textContent = isQuizBook() ? '只刷错题' : '只刷错词';
 
   updateCounters();
@@ -1999,7 +1996,7 @@ function showDone() {
 /*
  * 四个板块各管一件事（2026-10-30 用户要求重排导航）：
  *   learn    学新词（内含快速过词 / 乱序浏览作为辅助）
- *   quiz     考已学过的词（按熟练度抽、或整批测验）
+ *   quiz     考已学过的词（抽最生疏的 N 个；刚学完那批可在结算页再过一遍）
  *   stats    看数据
  *   settings 调设置 + 学习记录管理 + 关于
  *
@@ -2062,16 +2059,23 @@ function setMode(mode) {
   renderCard();
 }
 
-/** 测验板块那两个入口的可用状态与副标题 */
+/**
+ * 测验板块那**一个**入口的文案与可用状态。
+ *
+ * 只留一个入口是刻意的（2026-12-02）：旧的「按熟练度抽一轮 / 测验这一批」并排时，
+ * 一个抽 55、一个抽 10，用户没法从界面上判断这两个数字是按什么算出来的。
+ * 现在这条按钮永远只说一件事：从已学过的 N 个里，抽最生疏的 drawCount 个。
+ */
 function updateQuizBar() {
   if (!state.wb) return;
   const all = scopedWords();
   const learnedN = learnedWords(all).length;
-  const batchN = (state.batchWords || []).filter((w) => getCard(w)).length;
-  $('barDrawHint').textContent = learnedN ? `已学 ${learnedN} ${unitOf()}` : `还没有学过的${unitOf()}`;
+  const n = Math.min(progress.settings.drawCount, learnedN);
+  $('barDrawLabel').textContent = learnedN ? `重抽最生疏的 ${n} ${unitOf()}` : `还没有学过的${unitOf()}`;
+  $('barDrawHint').textContent = learnedN
+    ? `已学 ${learnedN} ${unitOf()} · 本轮共 ${state.queue.length} ${unitOf()}`
+    : `先去「学习」学一批`;
   $('barDraw').disabled = learnedN === 0;
-  $('barBatchHint').textContent = batchN ? `本批已学 ${batchN} ${unitOf()}` : '本批还没学过';
-  $('barBatch').disabled = batchN === 0;
 }
 
 /* ---------------- 统计 ---------------- */
@@ -2313,7 +2317,7 @@ function renderSettings() {
   const st = progress.settings;
   $('lblNew').textContent = isQuizBook() ? '每日新题上限' : '每日新词上限';
   $('setNew').value = st.newPerDay;
-  $('setReview').value = st.reviewPerDay;
+  $('setDraw').value = st.drawCount;
   $('setTypes').value = st.quizTypes;
   $('setMemorize').value = String(st.memorizeMs);
   $('setTimeGate').checked = !!st.timeGate;
@@ -2484,9 +2488,8 @@ function wireEvents() {
     setMode(sub === 'new' ? 'learn' : sub);
   });
 
-  // 测验板块的两个主动入口
-  $('barDraw').addEventListener('click', quizByProficiency);
-  $('barBatch').addEventListener('click', quizCurrentBatch);
+  // 测验板块唯一的主动入口：抽最生疏的 N 个
+  $('barDraw').addEventListener('click', quizWeakest);
 
   // 题库：切章节 = 换抽题池（按新范围重建队列；统计/设置页只重画不动队列）
   const chapSel = $('chapterSel');
@@ -2522,7 +2525,7 @@ function wireEvents() {
     renderCard();
   });
   $('doneBatchQuiz').addEventListener('click', quizCurrentBatch);
-  $('doneDraw').addEventListener('click', quizByProficiency);
+  $('doneDraw').addEventListener('click', quizWeakest);
   $('doneMistakes').addEventListener('click', () => {
     if (!progress.mistakes.length) { toast(isQuizBook() ? '错题本是空的' : '错词本是空的'); return; }
     state.mode = 'quiz';
@@ -2545,7 +2548,7 @@ function wireEvents() {
     saveProgress(); toast('已保存');
   });
   num('setNew', 'newPerDay', 0, 200);
-  num('setReview', 'reviewPerDay', 0, 1000);
+  num('setDraw', 'drawCount', 1, 200);
   $('setTypes').addEventListener('change', (e) => {
     progress.settings.quizTypes = e.target.value; saveProgress();
     toast('已改题型，下一张生效');
@@ -2569,7 +2572,7 @@ function wireEvents() {
   chk('setSpeak', 'autoSpeak', (on) => { if (on) speak(currentItem()?.word); });
   chk('setPos', 'showPos', () => renderCard());
   chk('setDueQueue', 'useDueQueue', (on) => {
-    toast(on ? '复习改为「到期队列」（经典 SRS）' : '复习改为「按熟练度抽取」');
+    toast(on ? '复习改为「到期队列」（经典 SRS）' : '复习改为「抽最生疏的 N 个」');
   });
 
   $('exportBtn').addEventListener('click', exportBackup);
@@ -3027,9 +3030,10 @@ function installDebugHandle() {
       return c ? { p: +(c.p || 0).toFixed(4), lt: c.lt || 0, eff: +effProf(c).toFixed(4) } : null;
     },
     effProfOf: (w) => +effProf(getCard(w)).toFixed(4),
-    drawWeightOf: (w) => +drawWeight(getCard(w)).toFixed(4),
-    /** 抽 n 个词（只读仿真用；不改任何状态） */
-    sampleByProficiency: (n) => weightedSample(
+    /** 当前设置里一轮抽多少（门禁要断言"抽出来的条数 == 这个数"） */
+    drawCountOf: () => progress.settings.drawCount,
+    /** 抽 n 个「最生疏」的（只读仿真；不改任何状态） */
+    sampleByProficiency: (n) => weakestFirst(
       learnedWords(state.wb ? state.wb.words.map((x) => x.word) : []), n,
     ),
     learnedCount: () => learnedWords(state.wb ? state.wb.words.map((x) => x.word) : []).length,
