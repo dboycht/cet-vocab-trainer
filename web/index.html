@@ -160,12 +160,13 @@
         <kbd>空格</kbd> 继续 · <kbd>1</kbd>~<kbd>4</kbd> / <kbd>A</kbd>~<kbd>D</kbd> 选答案 · <kbd>S</kbd> 朗读
       </p>
 
-      <!-- 测验板块：**只有一个**主动入口（2026-12-02）。
-           口径：从已学过的 N 个里抽最生疏的 drawCount 个，抽完就考。
-           旧的「按熟练度抽一轮 / 测验这一批」并排时一个抽 55、一个抽 10，
-           界面上没法解释这两个数字，已撤掉批测那个入口（批测只在学习结算页）。 -->
+      <!-- 测验板块：两个用途明确的入口（2026-12-02）。
+           左：按当前熟练度抽最该复习的 N 个（主线，进板块即自动抽一轮）。
+           右：同池同量、纯随机洗牌 —— 用户要求"不想按顺序刷时随手过一遍"。
+           两者的 N 是同一个设置（每轮抽取数量）。 -->
       <div class="quiz-bar" id="quizBar" hidden>
-        <button class="btn primary" id="barDraw"><span id="barDrawLabel">重抽最生疏的 20 题</span><small id="barDrawHint"></small></button>
+        <button class="btn primary" id="barDraw"><span id="barDrawLabel">重抽最该复习的 20 题</span><small id="barDrawHint"></small></button>
+        <button class="btn" id="barRandom"><span id="barRandomLabel">随机抽 20 题</span><small id="barRandomHint"></small></button>
       </div>
     </section>
 
@@ -209,7 +210,7 @@
       <h3 class="panel-sub">未来 14 天到期量</h3>
       <div class="forecast" id="forecast"></div>
 
-      <h3 class="panel-sub"><span id="weakestTitle">最该复习的 20 个词</span> <span class="muted">按客观正确率排，不按感觉</span></h3>
+      <h3 class="panel-sub"><span id="weakestTitle">最该复习的 20 个词</span> <span class="muted">按当前熟练度排（含遗忘折扣），与测验板块「重抽」同一顺序</span></h3>
       <div class="weakest" id="weakest"></div>
 
       <h3 class="panel-sub"><span id="mistakeTitle">错词本</span> <span class="muted" id="mistakeCount"></span></h3>

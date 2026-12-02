@@ -475,12 +475,38 @@ function effProf(card, today = localDayNum()) {
   return clamp(p * Math.pow(0.5, dt / HALF_LIFE_DAYS), 0, 1);
 }
 
+/**
+ * 排序用「当前熟练度」= 存档熟练度 − 久未接触折扣（最多 0.15，30 天打满）。
+ *
+ * 为什么是**减值**而不是乘性衰减：乘性衰减会把"一个月没碰的满分题"压到 0.016，
+ * 于是它反而排到今天刚做错的题前面（用户 2026-12-02 明确否决：
+ * "抽的根本不是最低熟练度的"）。改成最多扣 0.15 之后：
+ *   - 背熟的题久没碰，只会稍微提前一点排（0.85），不会翻到最生疏那一端；
+ *   - 今天刚刷过的题折扣恒为 0（`lt = 今天`），不会被当成"很久没见"。
+ */
+const STALE_PENALTY_MAX = 0.15;
+const STALE_DAYS_FULL = 30;
+function rankProf(card, today = localDayNum()) {
+  if (!card) return 0;
+  const p = clamp(card.p || 0, 0, 1);
+  const days = Math.max(0, today - (card.lt || today));
+  return clamp(p - STALE_PENALTY_MAX * Math.min(1, days / STALE_DAYS_FULL), 0, 1);
+}
+
 /** 答对后的熟练度增量：越生疏涨得越多（同一条曲线对谁都收敛，而不是线性加） */
 const PROF_GAIN = 0.34;
 /** 答对的最小增量：保证熟练度**严格上升**（哪怕已经很熟也不例外） */
 const PROF_GAIN_MIN = 0.02;
-/** 答错后的熟练度惩罚（乘性，保证不会跌成负数） */
-const PROF_PENALTY = 0.55;
+/**
+ * 连对加速（2026-12-02）：k 连对时单次增量 ×(1 + 0.5k)，k≥4 封顶 ×3。
+ * 用户原话："连续的正确次数开始变多，熟练度不应该飞速上升吗" ——
+ * 从 0 开始 3 连对要到 0.9 以上（旧模型只有 0.75，且越往上越慢）。
+ */
+const PROF_STREAK_BOOST = 0.5;
+/** 答错后的保留系数（乘性）与固定扣减（加性）：取"掉得少"的那个，再兜 0.05 的底 */
+const PROF_ERR_KEEP = 0.65;
+const PROF_ERR_DROP = 0.20;
+const PROF_FLOOR = 0.05;
 
 /**
  * 按一条作答结果更新熟练度与计时。
@@ -513,24 +539,26 @@ function updateProficiency(card, g) {
   const eff = effProf(card, today);
   const stored = clamp(card.p || 0, 0, 1);
   if (g === 0) {
-    card.p = clamp(eff * PROF_PENALTY, 0, 1);        // 答错：掉，但不归零（留一点底）
+    /*
+     * 答错：掉，但**掉得有底**（2026-12-02 用户要求"几次大错不该让后面一直降不下去"）。
+     * 乘性 0.65 与固定 −0.20 取"掉得少"的那个：熟词是线性掉（0.9→0.70），
+     * 生词是比例掉（0.3→0.195），最后兜 0.05 的底 —— 于是 p 不会停在 0，
+     * 后续答对才有"从底往上飞"的空间，而不是永远贴着 0。
+     */
+    card.p = clamp(Math.max(eff * PROF_ERR_KEEP, eff - PROF_ERR_DROP, PROF_FLOOR), 0, 1);
   } else if (g === 1) {
-    // 模糊：不奖励也不惩罚 —— 保住衰减后的值（比 attach 前低是正常的"最近确实不熟"）
-    card.p = clamp(eff, 0, 1);
+    // 模糊：保住已挣得的（只允许极小回撤），不奖励
+    card.p = clamp(Math.max(eff, stored - 0.02), 0, 1);
   } else {
     /*
-     * 答对：**在存档值之上**加，保证严格上升（用户规则："回答正确，熟练度增加"）。
-     *
-     * 为什么不是"基于 feff 向 1 收敛"：那样的增量会被衰减吃掉 ——
-     * 实测一张 p=0.5、5 天没见的卡算出 0.44，比原来还低，
-     * 被门禁判为"答对反而不涨"（数学自洽但违反直觉，用户会认定是 bug）。
-     * 现在的语义分得很清楚：
-     *   - `p`     = 已经挣得的熟练度（答对只增不减，答错才降）
-     *   - `eff`   = 折算到今天的"还记得多少"（衰减生效，只用于抽中概率）
-     * 答对时增量按"当前有效值越低、涨得越多"给，所以生疏词涨得快、熟词涨得慢，
-     * 但仍保证 p 严格上升 —— 两头都符合直觉。
+     * 答对：**在存档值之上**加，且连对时按 k 加速（见 PROF_STREAK_BOOST）。
+     * 为什么不是"向 1 收敛"：那样的增量会被衰减吃掉 ——
+     * 实测一张 p=0.5、5 天没见的卡算出 0.44，比原来还低，被门禁判为"答对反而不涨"。
+     * 现在的语义：`p` = 已经挣得的熟练度（答对只增，答错才降）；
+     * `eff` = 折算到今天的"还记得多少"（衰减生效，只用于排序折扣）。
      */
-    const gain = PROF_GAIN * (1 - eff) + PROF_GAIN_MIN;
+    const streak = Math.min(card.k || 0, 4);         // recordAnswer 已把本次算进 k
+    const gain = (PROF_GAIN * (1 - eff) + PROF_GAIN_MIN) * (1 + PROF_STREAK_BOOST * streak);
     card.p = clamp(Math.max(stored + gain, stored + 0.01), 0, 1);
   }
   card.lt = today;                                   // 答对答错都算"接触过" ⇒ 计时归零
@@ -547,25 +575,22 @@ function profLabel(p) {
 }
 
 /**
- * 「最该复习的 n 个」：按**生疏度**升序取前 n。
+ * 「最该复习的 n 个」：按**当前熟练度**升序取前 n。
  *
  * ⚠️ 2026-12-02 修正（用户当场指出"抽的根本不是最低熟练度的"）。旧写法两个硬伤：
  *   ① 池子排除了「学习中」—— 而答错就会把卡打进「学习中」（`schedule(word, 0)`），
  *      于是**错得最多的题恰好永远抽不到**：答对之前它根本不进池子；
- *   ② 只按有效熟练度排：答错过但还没答对过的卡 `p` 恒为 0，跟"刚学会、还没考过"
- *      的卡一起堆在 0 分上，同分再比 `lt` —— 顺序于是退化成词库顺序，
- *      看统计页「最该复习」的人当然对不上号。
+ *   ② 排序只看数据的一角：先是只看衰减，后来又只看累计正确率 ——
+ *      后者会让"早错几次、后来连着答对"的题永远翻不了身（用户当天第二次否决）。
  *
- * 现在这把尺子和统计页「最该复习」同源（都看客观正确率），遗忘曲线留作细分：
+ * 现在的排序（统计页「最该复习」用的是同一个 `rankProf`，两处永远一致）：
  *   ① 有作答的排在没作答的**前面**（考过且错了，比"刚学会还没考"更该复习）
- *   ② 正确率升序（0% 排最前）
- *   ③ 同正确率 → 作答次数多的优先（错得更多次，证据更足）
- *   ④ 同上 → 有效熟练度低者优先（熟练度 × 遗忘衰减，半衰期 5 天）
- *   ⑤ 同上 → 上次接触更早者优先
+ *   ② 当前熟练度升序 —— `rankProf()` = 熟练度 p − 久未接触折扣（最多 0.15）
+ *   ③ 同熟练度 → 客观正确率低的优先
+ *   ④ 同上 → 作答次数多的优先（错得更多次，证据更足）
+ *   ⑤ 同上 → 上次接触更早的优先
  *
- * 没有任何随机：同一份数据每次抽到的都是同一批、同一顺序。
- * ④⑤ 不会把"今天刚刷过"的卡判成很久没见 —— 每次作答 `updateProficiency()`
- * 都把 `lt` 置成今天，`dt = max(0, today - lt)` 恒为 0，衰减也就是 0。
+ * 没有任何随机：同一份数据每次抽到的都是同一批、同一顺序（随机抽是另一个入口）。
  *
  * @param {string[]} words 候选（调用方负责只传有卡的）
  * @param {number} n 抽几个
@@ -576,10 +601,10 @@ function weakestFirst(words, n, today = localDayNum()) {
     const a = c.a || 0, right = c.c || 0;
     return [
       a ? 0 : 1,              // ① 没作答过的排后面
-      a ? right / a : 1,      // ② 正确率升序
-      a ? -a : 0,             // ③ 作答次数多的优先
-      effProf(c, today),      // ④ 有效熟练度低者优先
-      c.lt || 0,              // ⑤ 更久没碰的优先
+      rankProf(c, today),     // ② 当前熟练度低者优先（熟练度 − 久未接触折扣）
+      a ? right / a : 1,      // ③ 同熟练度比正确率
+      a ? -a : 0,             // ④ 再看作答次数
+      c.lt || 0,              // ⑤ 最后看上次接触
     ];
   };
   const scored = words.map((w) => ({ w, rank: rankOf(getCard(w)) }));
@@ -1099,10 +1124,10 @@ function quizCurrentBatch() {
 }
 
 /**
- * 「抽最该复习的 N 个」：测验板块唯一的一轮题。
+ * 「抽最该复习的 N 个」：测验板块的主线那一轮题。
  *
  * N = 设置里的「每轮抽取数量」（`drawCount`，默认 20）；池子 = 全部有卡的（含「学习中」）。
- * 顺序 = 由生到熟（正确率低的在前），屏幕上第 1 张就是当前最该复习的那道。
+ * 顺序 = 由生到熟（当前熟练度低的在前），屏幕上第 1 张就是当前最该复习的那道。
  *
  * 2026-12-02 用它替换了旧的「按熟练度加权随机抽一轮」：
  * 旧机制每轮抽到的集合随机，用户看到 55 / 10 两个数字反推不出规则，
@@ -1117,6 +1142,23 @@ function quizWeakest() {
   const queue = picked.map((w) => ({ word: w, kind: 'quiz', type: pickType(getCard(w)) }));
   enterQuizView(queue, 'draw');
   toast(`抽了最该复习的 ${picked.length} 个${unitOf()}`);
+}
+
+/**
+ * 「随机抽 N 个」（2026-12-02 用户要求）：同样的池子、同样的 N，**不看熟练度**，
+ * 纯洗牌。用途是"不想按顺序刷、随手过一遍"，与「最该复习」互补。
+ *
+ * 为什么不复用 `weakestFirst` 再打乱：那样抽到的集合仍由熟练度决定，
+ * 只是顺序变了 —— 用户要的是集合也随机。这里直接 `shuffle` 后取前 N。
+ */
+function quizRandom() {
+  const candidates = drawPool(scopedWords());
+  if (!candidates.length) { toast('还没有学过的' + unitOf()); return; }
+  const n = Math.min(progress.settings.drawCount, candidates.length);
+  const picked = shuffle(candidates).slice(0, n);
+  const queue = picked.map((w) => ({ word: w, kind: 'quiz', type: pickType(getCard(w)) }));
+  enterQuizView(queue, 'random');
+  toast(`随机抽了 ${picked.length} 个${unitOf()}`);
 }
 
 function summarizePool(pool) {
@@ -2082,22 +2124,28 @@ function setMode(mode) {
 }
 
 /**
- * 测验板块那**一个**入口的文案与可用状态。
+ * 测验板块两个入口的文案与可用状态（2026-12-02）。
  *
- * 只留一个入口是刻意的（2026-12-02）：旧的「按熟练度抽一轮 / 测验这一批」并排时，
- * 一个抽 55、一个抽 10，用户没法从界面上判断这两个数字是按什么算出来的。
- * 现在这条按钮永远只说一件事：从已学过的 N 个里，抽最生疏的 drawCount 个。
+ * 两个按钮**用途不同、数量相同**（都用「每轮抽取数量」）：
+ *   左「重抽最该复习的 N 个」：按当前熟练度挑，常规复习走这条；
+ *   右「随机抽 N 个」：同池同量、纯洗牌，不想按顺序刷时用。
+ * 先前（同日早些时候）把"按熟练度"和"测验这一批"并排，两个数字（55 / 10）无法解释；
+ * 现在两个按钮的数字永远一样，差别只在"挑不挑熟练度"，一句话能说清。
  */
 function updateQuizBar() {
   if (!state.wb) return;
   const all = scopedWords();
   const learnedN = drawPool(all).length;
   const n = Math.min(progress.settings.drawCount, learnedN);
-  $('barDrawLabel').textContent = learnedN ? `重抽最生疏的 ${n} ${unitOf()}` : `还没有学过的${unitOf()}`;
+  const u = unitOf();
+  $('barDrawLabel').textContent = learnedN ? `重抽最该复习的 ${n} ${u}` : `还没有学过的${u}`;
   $('barDrawHint').textContent = learnedN
-    ? `已学 ${learnedN} ${unitOf()} · 本轮共 ${state.queue.length} ${unitOf()}`
+    ? `已学 ${learnedN} ${u} · 本轮共 ${state.queue.length} ${u}`
     : `先去「学习」学一批`;
+  $('barRandomLabel').textContent = learnedN ? `随机抽 ${n} ${u}` : `还没有学过的${u}`;
+  $('barRandomHint').textContent = learnedN ? `不看熟练度 · 打乱顺序` : `先去「学习」学一批`;
   $('barDraw').disabled = learnedN === 0;
+  $('barRandom').disabled = learnedN === 0;
 }
 
 /* ---------------- 统计 ---------------- */
@@ -2280,18 +2328,21 @@ function renderStats() {
       <span class="fc-d">${i === 0 ? '今' : dayToLabel(i)}</span>
     </div>`).join('');
 
-  // 最该复习的 20 个（按客观正确率，只统计答过 ≥2 次的）
+  // 最该复习的 20 个（与测验板块「重抽」同一把尺子：rankProf = 熟练度 − 久未接触折扣）
   $('weakestTitle').textContent = isQuizBook() ? '最该复习的 20 道题' : '最该复习的 20 个词';
   const weak = [];
   for (const w of scopedEntries()) {
     const c = getCard(w.word);
     if (!c || (c.a || 0) < 2) continue;
-    weak.push({ word: w.word, def: w.def, a: c.a, c: c.c || 0, acc: (c.c || 0) / c.a, k: c.k || 0 });
+    weak.push({
+      word: w.word, def: w.def, a: c.a, c: c.c || 0,
+      acc: (c.c || 0) / c.a, k: c.k || 0, rank: rankProf(c),
+    });
   }
-  weak.sort((x, y) => x.acc - y.acc || y.a - x.a);
+  weak.sort((x, y) => x.rank - y.rank || x.acc - y.acc || y.a - x.a);
   const box = $('weakest');
   if (!weak.length) {
-    box.innerHTML = `<span class="wk-empty">还没有答够 2 次的${u}。考几轮之后这里会按正确率排出来。</span>`;
+    box.innerHTML = `<span class="wk-empty">还没有答够 2 次的${u}。考几轮之后这里会按熟练度排出来。</span>`;
   } else {
     box.innerHTML = '';
     for (const it of weak.slice(0, 20)) {
@@ -2300,7 +2351,7 @@ function renderStats() {
       const head = isQuizBook() ? displayOf(it.word) : it.word;
       b.innerHTML = `<span class="wk-word">${escapeHtml(head)}</span>` +
         `<span class="wk-def">${escapeHtml(it.def)}</span>` +
-        `<span class="wk-acc">${Math.round(it.acc * 100)}% (${it.c}/${it.a})</span>`;
+        `<span class="wk-acc">熟练度 ${Math.round(it.rank * 100)}% · ${it.c}/${it.a}</span>`;
       b.title = isQuizBook() ? (questionOf(it.word)?.stem || '') : '点一下听发音';
       b.onclick = () => { if (!isQuizBook()) speak(it.word); };
       box.appendChild(b);
@@ -2510,8 +2561,9 @@ function wireEvents() {
     setMode(sub === 'new' ? 'learn' : sub);
   });
 
-  // 测验板块唯一的主动入口：抽最生疏的 N 个
+  // 测验板块两个主动入口：最该复习（主线）/ 随机（同量洗牌）
   $('barDraw').addEventListener('click', quizWeakest);
+  $('barRandom').addEventListener('click', quizRandom);
 
   // 题库：切章节 = 换抽题池（按新范围重建队列；统计/设置页只重画不动队列）
   const chapSel = $('chapterSel');

@@ -1161,23 +1161,27 @@ const quizBarRow = JSON.parse(await evalJs(`(async () => {
   await new Promise(r => setTimeout(r, 600));
   const card = document.getElementById('card');
   const draw = document.getElementById('barDraw');
+  const rnd = document.getElementById('barRandom');
   const vis = (el) => el && !el.hidden && el.getBoundingClientRect().width > 0;
-  if (!card || card.hidden || !vis(draw)) {
+  if (!card || card.hidden || !vis(draw) || !vis(rnd)) {
     return JSON.stringify({ skip: true, why: '测验入口条或卡片不可见' });
   }
   const cl = card.getBoundingClientRect();
   const dl = draw.getBoundingClientRect();
+  const rr = rnd.getBoundingClientRect();
   return JSON.stringify({
-    drawLeft: Math.round(dl.left), drawRight: Math.round(dl.right),
+    drawLeft: Math.round(dl.left), randomRight: Math.round(rr.right),
+    drawRight: Math.round(dl.right), randomLeft: Math.round(rr.left),
     cardLeft: Math.round(cl.left), cardRight: Math.round(cl.right),
   });
 })()`, true));
-check("⭐ 窄屏下测验入口条撑满卡片宽度",
+check("⭐ 窄屏下测验两个入口并排铺满卡片宽度、且不重叠",
   quizBarRow.skip ? true
     : (Math.abs(quizBarRow.drawLeft - quizBarRow.cardLeft) <= 4
-      && Math.abs(quizBarRow.drawRight - quizBarRow.cardRight) <= 4),
+      && Math.abs(quizBarRow.randomRight - quizBarRow.cardRight) <= 4
+      && quizBarRow.drawRight <= quizBarRow.randomLeft + 1),
   quizBarRow.skip ? `跳过（${quizBarRow.why}）`
-    : `barDraw.left=${quizBarRow.drawLeft} card.left=${quizBarRow.cardLeft} barDraw.right=${quizBarRow.drawRight} card.right=${quizBarRow.cardRight}`);
+    : `barDraw=${quizBarRow.drawLeft}~${quizBarRow.drawRight} barRandom=${quizBarRow.randomLeft}~${quizBarRow.randomRight} card=${quizBarRow.cardLeft}~${quizBarRow.cardRight}`);
 
 /*
  * 独占推进按钮 == 卡片宽度（2026-11-02 用户报告：手机上「下一个」「记住了，开始学」
@@ -1453,15 +1457,15 @@ const dayN = dayNum();
 await seedAndReload({
   version: 2,
   cards: {
-    // A：0%（2 次全错），p 却很高、今天刚刷过 —— 旧逻辑会把它排到后面
+    // A：0%（2 次全错），熟练度已被两次答错压到 0.32，且今天刚刷过
     forward: {
       s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0, a: 2, c: 0, k: 0,
-      fd: dayN - 2, ld: dayN, bd: dayN, ms: 3000, p: 0.9, lt: dayN,
+      fd: dayN - 2, ld: dayN, bd: dayN, ms: 3000, p: 0.32, lt: dayN,
     },
-    // B：100%（4/4），但 30 天没碰，有效熟练度极低 —— 旧逻辑会把它排第一
+    // B：100%（4/4），但 30 天没碰 —— 只该多扣 0.15 的"久未接触折扣"，不该翻到最生疏那端
     utmost: {
       s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0, a: 4, c: 4, k: 2,
-      fd: dayN - 40, ld: dayN - 30, bd: 0, ms: 3000, p: 0.05, lt: dayN - 30,
+      fd: dayN - 40, ld: dayN - 30, bd: 0, ms: 3000, p: 0.95, lt: dayN - 30,
     },
     // C：刚学会、一次都没考过（a=0, p=0, lt=今天）
     mischief: { s: 2, i: 1, e: 2.5, d: dayN + 1, r: 1, l: 0, t: dayN },
@@ -1497,6 +1501,107 @@ check("⭐ 正确率优先于遗忘衰减（100% 但久没碰的不许排第一�
 check("⭐ 一次没考过的排最后（刚学会 ≠ 最生疏）",
   ord.picked[ord.picked.length - 1] === 'mischief',
   ord.picked.join(' → '));
+
+/*
+ * ⑤c 熟练度增长曲线（2026-12-02 用户要求）：
+ *   "连续的正确次数开始变多，熟练度不应该飞速上升吗？"
+ *   "不应该几次大错误导致后面一直降不下去"
+ *
+ * 判据用**单次作答**的增量来证明，不去连点三轮 ——
+ * 连点会被"每题只判一次"的相位状态绊住（实测出现过每隔一轮空一下），
+ * 那是测试驱动的问题，不是产品的问题。k 是"已连对次数"，直接在种子里给足即可。
+ */
+const SEED_TYPES = { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } };
+/** 铺一张卡 → 进测验板块 → 点一次（对/错）→ 读回 p */
+async function answerWithCard(word, card, correct) {
+  await seedAndReload({
+    version: 2,
+    cards: {
+      [word]: {
+        s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0,
+        fd: dayN - 2, ld: dayN, bd: dayN, ms: 3000, lt: dayN,
+        ...card,
+      },
+    },
+    mistakes: [], days: {}, streak: 0, lastDay: "",
+    types: SEED_TYPES,
+    // 固定成「英→中」：k 高的卡默认会抽到拼写题，拼写题没有 .opt 可点
+    settings: { newPerDay: 0, drawCount: 1, useDueQueue: false, quizTypes: 'en2cn', spellOnTouch: 'off' },
+  });
+  const r = await evalJs(`(async () => {
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    document.querySelector('.mode-btn[data-mode="quiz"]').click();
+    await wait(600);
+    const s = window.__cvt.stateInfo();
+    const opts = [...document.querySelectorAll('.opt')];
+    if (s.answerIndex < 0 || !opts[s.answerIndex]) return JSON.stringify({ err: 'no-question', s });
+    const idx = ${correct ? "s.answerIndex" : "(s.answerIndex + 1) % opts.length"};
+    opts[idx].click();
+    await wait(800);
+    return JSON.stringify({ p: +window.__cvt.profOf(${JSON.stringify(word)}).p.toFixed(3) });
+  })()`);
+  return JSON.parse(r);
+}
+// A：0 连对时答对一次 → 增量约 0.36
+const noStreak = await answerWithCard('forward', { a: 2, c: 0, k: 0, p: 0.32 }, true);
+check("⭐ 答对一次就有明显涨幅（从 0.32 到 0.6 以上）",
+  noStreak.p >= 0.6, `0.32 → ${noStreak.p}`);
+// B：已连对 3 次时答对一次 → 增量按 1+0.5k 放大（约 0.87，直接顶到 1.0）
+const withStreak = await answerWithCard('forward', { a: 4, c: 3, k: 3, p: 0.32 }, true);
+check("⭐ 连对次数越多涨得越快（k=3 时一次就顶到 0.95 以上）",
+  withStreak.p >= 0.95 && withStreak.p - 0.32 > (noStreak.p - 0.32) * 1.5,
+  `k=0 → ${noStreak.p}；k=3 → ${withStreak.p}`);
+// C：熟卡答错一次 → 掉，但不归零（旧模型 0.9 → 0.495；现在 0.9 → 0.70）
+const drop = await answerWithCard('forward', { a: 5, c: 4, k: 2, p: 0.9 }, false);
+check("⭐ 答错不掉到底（0.9 只掉到 0.6 以上）",
+  drop.p >= 0.6 && drop.p < 0.9, `0.9 → ${drop.p}`);
+// D：已经在底的卡再答错 → 停在 0.05 的底，不会变 0
+const floor = await answerWithCard('mischief', { a: 1, c: 0, k: 0, p: 0.05 }, false);
+check("⭐ 答错有底（停在 0.05，不会被打回 0）",
+  floor.p >= 0.05, `0.05 → ${floor.p}`);
+
+/* ---------- ⑤d 随机抽（2026-12-02 新增入口，数量与「最该复习」同源 = drawCount） ---------- */
+await seedAndReload({
+  version: 2,
+  cards: (() => {
+    const cards = {};
+    V3_WORDS.forEach((w) => {
+      cards[w] = { s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0, a: 4, c: 2, k: 1, fd: dayN - 10, ld: dayN, bd: 0, ms: 4000, p: 0.4, lt: dayN };
+    });
+    return cards;
+  })(),
+  mistakes: [], days: {}, streak: 0, lastDay: "",
+  types: SEED_TYPES,
+  settings: { newPerDay: 0, drawCount: 7, useDueQueue: false },
+});
+const rndRaw = await evalJs(`(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  document.querySelector('.mode-btn[data-mode="quiz"]').click();
+  await wait(500);
+  const before = window.__cvt.queueSnapshot().queue.map((x) => x.word);
+  const btn = document.getElementById('barRandom');
+  const label = document.getElementById('barRandomLabel').textContent;
+  const disabled = btn.disabled;
+  btn.click();
+  await wait(500);
+  const after = window.__cvt.queueSnapshot().queue.map((x) => x.word);
+  const poolN = window.__cvt.learnedCount();
+  return JSON.stringify({
+    before, after, label, disabled, poolN,
+    drawCount: window.__cvt.drawCountOf(),
+    mode: window.__cvt.batchInfo().mode,
+    allInPool: after.every((w) => before.concat(after).includes(w)),
+  });
+})()`);
+const rnd = JSON.parse(rndRaw);
+check("⭐ 随机按钮在、且未禁用", rnd.disabled === false && rnd.label.includes('随机'), rnd.label);
+check("⭐ 随机抽取条数 = 每轮抽取数量（与「最该复习」同一个 N）",
+  rnd.after.length === Math.min(rnd.drawCount, rnd.poolN),
+  `随机 ${rnd.after.length} / drawCount ${rnd.drawCount} / 池 ${rnd.poolN}`);
+check("随机抽的是同一池子里的题（不掺池外内容）",
+  rnd.after.every((w) => V3_WORDS.includes(w)), rnd.after.join(','));
+check("随机模式可识别（batchMode=random）", rnd.mode === 'random', `mode=${rnd.mode}`);
+
 
 // ⑥ 答对/答错对熟练度与计时的影响（走真实 UI 作答，再读存档值）
 const ruleProbe = await evalJs(`(() => {
