@@ -547,28 +547,49 @@ function profLabel(p) {
 }
 
 /**
- * 「最生疏的 n 个」：按**有效熟练度升序**取前 n，同分时更久没碰的排前面。
+ * 「最该复习的 n 个」：按**生疏度**升序取前 n。
  *
- * 为什么按有效熟练度（`effProf`，即熟练度 × 遗忘衰减）而不是存档熟练度：
- * 一个月前背得滚瓜烂熟的词，现在未必还记得 —— 只有含衰减的量才说得上"现在有多生疏"。
+ * ⚠️ 2026-12-02 修正（用户当场指出"抽的根本不是最低熟练度的"）。旧写法两个硬伤：
+ *   ① 池子排除了「学习中」—— 而答错就会把卡打进「学习中」（`schedule(word, 0)`），
+ *      于是**错得最多的题恰好永远抽不到**：答对之前它根本不进池子；
+ *   ② 只按有效熟练度排：答错过但还没答对过的卡 `p` 恒为 0，跟"刚学会、还没考过"
+ *      的卡一起堆在 0 分上，同分再比 `lt` —— 顺序于是退化成词库顺序，
+ *      看统计页「最该复习」的人当然对不上号。
  *
- * 为什么是**确定性取前 n**，而不是按权重随机抽（2026-12-02 改的口径）：
- * 旧的 `w = (1-eff)^2.5 + 0.03` 加权随机，每轮抽到的集合都在变，
- * 用户看着 55 / 10 两个数字根本反推不出抽题规则。
- * 取最低的 n 个，规则一句话说得清；而且答对后熟练度上升会自然退出前 n，
- * 队列自己往前滚，不会卡死在同几道题上（这一点靠"熟练度只增不减"保证）。
+ * 现在这把尺子和统计页「最该复习」同源（都看客观正确率），遗忘曲线留作细分：
+ *   ① 有作答的排在没作答的**前面**（考过且错了，比"刚学会还没考"更该复习）
+ *   ② 正确率升序（0% 排最前）
+ *   ③ 同正确率 → 作答次数多的优先（错得更多次，证据更足）
+ *   ④ 同上 → 有效熟练度低者优先（熟练度 × 遗忘衰减，半衰期 5 天）
+ *   ⑤ 同上 → 上次接触更早者优先
  *
- * @param {string[]} words 候选（调用方负责只传「已学过的」）
+ * 没有任何随机：同一份数据每次抽到的都是同一批、同一顺序。
+ * ④⑤ 不会把"今天刚刷过"的卡判成很久没见 —— 每次作答 `updateProficiency()`
+ * 都把 `lt` 置成今天，`dt = max(0, today - lt)` 恒为 0，衰减也就是 0。
+ *
+ * @param {string[]} words 候选（调用方负责只传有卡的）
  * @param {number} n 抽几个
  * @returns {string[]} 抽中的词，**顺序 = 由生到熟**
  */
 function weakestFirst(words, n, today = localDayNum()) {
-  const scored = words.map((w) => {
-    const c = getCard(w);
-    return { w, eff: effProf(c, today), lt: (c && c.lt) || 0 };
+  const rankOf = (c) => {
+    const a = c.a || 0, right = c.c || 0;
+    return [
+      a ? 0 : 1,              // ① 没作答过的排后面
+      a ? right / a : 1,      // ② 正确率升序
+      a ? -a : 0,             // ③ 作答次数多的优先
+      effProf(c, today),      // ④ 有效熟练度低者优先
+      c.lt || 0,              // ⑤ 更久没碰的优先
+    ];
+  };
+  const scored = words.map((w) => ({ w, rank: rankOf(getCard(w)) }));
+  scored.sort((x, y) => {
+    for (let i = 0; i < x.rank.length; i++) {
+      const d = x.rank[i] - y.rank[i];
+      if (d) return d;
+    }
+    return 0;
   });
-  // 同分（常见于"同一天学、都没再碰"的一批）按 lt 升序：更久没见的先考
-  scored.sort((a, b) => (a.eff - b.eff) || (a.lt - b.lt));
   return scored.slice(0, Math.max(0, n)).map((x) => x.w);
 }
 
@@ -920,16 +941,15 @@ function syncLearnBarLabels() {
 
 /* ---------------- 队列 ---------------- */
 /**
- * 已学过的词 = 有卡、且不在「学习中」状态。
- * 这是测验机制的抽取范围（2026-10-30 定：只从已学过的词里抽；2026-12-02 改为抽最生疏的 N 个）。
- * 「学习中」指答错过、还没重新掌握的词 —— 它们由本轮重排负责，不参与抽取，
- * 否则会把"刚答错的词"立刻又抽出来，变成原地打转。
+ * 抽取池 = **有卡就算**（含「学习中」）。
+ *
+ * ⚠️ 2026-12-02 修正：旧实现排除了 `s === LEARNING`，而答错就会把卡打进 LEARNING
+ * （`schedule(word, 0)`）—— 结果是"错得最多的题"永远进不了池子，
+ * 用户看到的抽取结果和统计页「最该复习」完全对不上（当场被指出）。
+ * 「学习中」只在**同一轮**里需要防重复抽，那由 `state.requeued` 管；跨轮没有理由排除。
  */
-function learnedWords(pool) {
-  return pool.filter((w) => {
-    const c = getCard(w);
-    return !!c && c.s !== STATE.LEARNING;
-  });
+function drawPool(pool) {
+  return pool.filter((w) => !!getCard(w));
 }
 
 function buildQueue(opts = {}) {
@@ -980,11 +1000,13 @@ function buildQueue(opts = {}) {
   if (st.useDueQueue) {
     chosenReview = shuffle([...learning, ...review]).slice(0, reviewBudget);
   } else {
-    const learned = learnedWords(pool).filter((w) => !learning.includes(w));
+    // 池子 = 全部有卡的（含「学习中」）。2026-12-02 修正：旧版把「学习中」排除在外，
+    // 而答错就会把卡打进「学习中」—— 等于"错得最多的题永远抽不到"。
+    const candidates = drawPool(pool);
     // 「只刷错词」时不按熟练度挑，直接把错词全排上（否则"只刷错词"会被抽成随机子集）
     chosenReview = opts.onlyMistakes
       ? [...learning, ...review].slice(0, reviewBudget)
-      : weakestFirst(learned, Math.min(reviewBudget, learned.length), today);
+      : weakestFirst(candidates, Math.min(reviewBudget, candidates.length), today);
   }
 
   const q = [];
@@ -1077,10 +1099,10 @@ function quizCurrentBatch() {
 }
 
 /**
- * 「抽最生疏的 N 个」：测验板块唯一的一轮题。
+ * 「抽最该复习的 N 个」：测验板块唯一的一轮题。
  *
- * N = 设置里的「每轮抽取数量」（`drawCount`，默认 20）；池子 = 全部已学过的（不含「学习中」）。
- * 顺序 = 由生到熟，所以屏幕上第 1 张就是当前最该复习的那道。
+ * N = 设置里的「每轮抽取数量」（`drawCount`，默认 20）；池子 = 全部有卡的（含「学习中」）。
+ * 顺序 = 由生到熟（正确率低的在前），屏幕上第 1 张就是当前最该复习的那道。
  *
  * 2026-12-02 用它替换了旧的「按熟练度加权随机抽一轮」：
  * 旧机制每轮抽到的集合随机，用户看到 55 / 10 两个数字反推不出规则，
@@ -1088,13 +1110,13 @@ function quizCurrentBatch() {
  */
 function quizWeakest() {
   const all = scopedWords();
-  const learned = learnedWords(all);
-  if (!learned.length) { toast('还没有学过的' + unitOf()); return; }
-  const n = Math.min(progress.settings.drawCount, learned.length);
-  const picked = weakestFirst(learned, n);
+  const candidates = drawPool(all);
+  if (!candidates.length) { toast('还没有学过的' + unitOf()); return; }
+  const n = Math.min(progress.settings.drawCount, candidates.length);
+  const picked = weakestFirst(candidates, n);
   const queue = picked.map((w) => ({ word: w, kind: 'quiz', type: pickType(getCard(w)) }));
   enterQuizView(queue, 'draw');
-  toast(`抽了最生疏的 ${picked.length} 个${unitOf()}`);
+  toast(`抽了最该复习的 ${picked.length} 个${unitOf()}`);
 }
 
 function summarizePool(pool) {
@@ -1917,7 +1939,7 @@ function showDone() {
   const s = countAll();
   const d = progress.days[todayKey()] || { n: 0, ok: 0, bad: 0 };
   const total = state.stats.ok + state.stats.bad;
-  const learnedN = learnedWords(scopedWords()).length;
+  const learnedN = drawPool(scopedWords()).length;
 
   /*
    * 测验板块的空态（2026-11-01 用户报告）。
@@ -2069,7 +2091,7 @@ function setMode(mode) {
 function updateQuizBar() {
   if (!state.wb) return;
   const all = scopedWords();
-  const learnedN = learnedWords(all).length;
+  const learnedN = drawPool(all).length;
   const n = Math.min(progress.settings.drawCount, learnedN);
   $('barDrawLabel').textContent = learnedN ? `重抽最生疏的 ${n} ${unitOf()}` : `还没有学过的${unitOf()}`;
   $('barDrawHint').textContent = learnedN
@@ -3034,9 +3056,9 @@ function installDebugHandle() {
     drawCountOf: () => progress.settings.drawCount,
     /** 抽 n 个「最生疏」的（只读仿真；不改任何状态） */
     sampleByProficiency: (n) => weakestFirst(
-      learnedWords(state.wb ? state.wb.words.map((x) => x.word) : []), n,
+      drawPool(state.wb ? state.wb.words.map((x) => x.word) : []), n,
     ),
-    learnedCount: () => learnedWords(state.wb ? state.wb.words.map((x) => x.word) : []).length,
+    learnedCount: () => drawPool(state.wb ? state.wb.words.map((x) => x.word) : []).length,
     batchInfo: () => ({
       size: state.batch?.size ?? 0,
       index: state.batch?.index ?? 0,

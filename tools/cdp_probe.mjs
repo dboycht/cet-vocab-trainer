@@ -1313,23 +1313,23 @@ check("朗读分发：有 speechSynthesis 时走它（不误调原生桥）",
 check("原生桥 speak() 可被正常调用（壳的兜底通道可用）",
   speakDispatch.nativeCallable === true);
 
-/* ---------- Q. 熟练度模型与「抽最生疏的 N 个」（2026-12-02 主线） ---------- */
-console.log("\n--- Q. 熟练度 / 遗忘曲线 / 抽最生疏的 N 个 ---");
+/* ---------- Q. 熟练度模型与「抽最该复习的 N 个」（2026-12-02 主线） ---------- */
+console.log("\n--- Q. 熟练度 / 遗忘曲线 / 抽最该复习的 N 个 ---");
 /*
  * 这条决定了"抽哪些题给我考"，必须钉死：
  *   ① 没见过 = 熟练度 0
  *   ② 遗忘曲线：距上次接触越久，有效熟练度越低（单调递减）
  *   ③ 答对 → 熟练度上升、计时归零
  *   ④ 答错 → 熟练度下降、计时**也**归零（用户明确要求"时间归为0"）
- *   ⑤ 抽取 = 池子里**有效熟练度最低的 N 个**，顺序由生到熟
- *   ⑥ 同一份数据连抽多次结果完全一致 —— 2026-12-02 起不再是加权随机
- *      （旧 `w=(1-eff)^2.5+0.03` 每轮抽到的集合都在变，用户看着 55 / 10
- *       两个数字反推不出规则，这正是本轮要消掉的歧义）
+ *   ⑤ 抽取 = 池子里**最该复习的 N 个**：有作答的优先、正确率低的优先，
+ *      同正确率再比有效熟练度与上次接触（2026-12-02 修正：旧版只看有效熟练度，
+ *      且把「学习中」排除在池外，结果"错得最多的题"永远抽不到）
+ *   ⑥ 同一份数据连抽多次结果完全一致 —— 不是随机抽
  */
 /*
- * 铺一批**可控**的卡：5 个"很熟且今天见过" + 15 个"很生疏且 30 天没见"。
- * 为什么要造这种极端分布：⑤ 的预期要唯一 —— 抽 5 个时**一个熟词都不许进**。
- * 拿一堆随机数据去比两个随机组，验不出"真的按最低熟练度取"。
+ * 铺一批**可控**的卡：5 张 100% 且今天见过 + 15 张 100% 但 30 天没见。
+ * 为什么要造这种极端分布：正确率全部相同（100%）⇒ 排序退化到"有效熟练度"这一档，
+ * 于是 ⑤ 的预期唯一 —— 抽 5 个时**一个"今天见过的"都不许进**。
  * 前 20 个词取自词库真实存在的前缀（见下方 V3_WORDS 与 check 里的 learnedCount）。
  */
 const V3_WORDS = [
@@ -1367,7 +1367,7 @@ const fr = JSON.parse(fresh);
 check("抽取接口可用且返回数组", fr.sampled === true);
 check("抽取池 = 已学过的词（20 张卡）", fr.learned === 20, `learnedCount=${fr.learned}`);
 
-// ② 抽 5 个 = 有效熟练度最低的 5 个（极端分布下：5 个熟词一个都不该进）
+// ② 抽 5 个：这批数据正确率全相同（100%），排序退化到「有效熟练度」⇒ 5 张"今天见过"一个都不该进
 const weakest = await evalJs(`(() => {
   const hot = ${JSON.stringify(V3_WORDS.slice(0, 5))};
   const picks = window.__cvt.sampleByProficiency(5);
@@ -1380,10 +1380,10 @@ const weakest = await evalJs(`(() => {
   });
 })()`);
 const wk = JSON.parse(weakest);
-check("能从已学过的词里抽到样本", wk.picks.length === 5, `抽到 ${wk.picks.length} 个`);
-check("⭐ 抽 5 个 = 有效熟练度最低的 5 个（熟词一个都不进）", wk.hotHit === 0,
-  `熟词命中 ${wk.hotHit} 个；effective=${JSON.stringify(wk.effs)}`);
-check("⭐ 抽出顺序 = 由生到熟（有效熟练度升序）", wk.asc === true, JSON.stringify(wk.effs));
+check("能从有卡的词里抽到样本", wk.picks.length === 5, `抽到 ${wk.picks.length} 个`);
+check("⭐ 正确率相同 → 久没碰的先抽（今天见过的 5 张一个都不进）", wk.hotHit === 0,
+  `今天见过的命中 ${wk.hotHit} 个；effective=${JSON.stringify(wk.effs)}`);
+check("⭐ 同档内顺序 = 有效熟练度升序", wk.asc === true, JSON.stringify(wk.effs));
 check("设置里的「每轮抽取数量」读得到（drawCount）", wk.drawCount === 7, `drawCount=${wk.drawCount}`);
 
 // ③ 确定性：同一份数据连抽 3 次，结果必须一模一样
@@ -1438,6 +1438,65 @@ check("⭐ 「重抽」给出的还是同一批（确定性）",
   `重抽 ${ud.q2.length} 题`);
 check("按钮文案写明抽几个（不再只说「按熟练度抽一轮」）",
   ud.label.includes(String(Math.min(ud.drawCount, ud.learned))), ud.label);
+
+/*
+ * ⑤b 回归：2026-12-02 用户报「抽的根本不是最低熟练度的题」。
+ *
+ * 两个都是真实缺陷，不是口味问题：
+ *   ① **「学习中」必须进池子**：答错会把卡打进「学习中」（`schedule(word, 0)`），
+ *      旧池子排除它 ⇒ "错得最多的题"永远抽不到；
+ *   ② **正确率优先于有效熟练度**：0/2（0%）的题即使今天刚刷过、p 很高，
+ *      也必须排在 4/4（100%）但 30 天没碰的题前面 ——
+ *      否则"今天刷过"的卡会被衰减算成最生疏，和统计页「最该复习」对不上。
+ */
+const dayN = dayNum();
+await seedAndReload({
+  version: 2,
+  cards: {
+    // A：0%（2 次全错），p 却很高、今天刚刷过 —— 旧逻辑会把它排到后面
+    forward: {
+      s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0, a: 2, c: 0, k: 0,
+      fd: dayN - 2, ld: dayN, bd: dayN, ms: 3000, p: 0.9, lt: dayN,
+    },
+    // B：100%（4/4），但 30 天没碰，有效熟练度极低 —— 旧逻辑会把它排第一
+    utmost: {
+      s: 2, i: 3, e: 2.5, d: dayN, r: 3, l: 0, a: 4, c: 4, k: 2,
+      fd: dayN - 40, ld: dayN - 30, bd: 0, ms: 3000, p: 0.05, lt: dayN - 30,
+    },
+    // C：刚学会、一次都没考过（a=0, p=0, lt=今天）
+    mischief: { s: 2, i: 1, e: 2.5, d: dayN + 1, r: 1, l: 0, t: dayN },
+    // D：0%（3 次全错）且躺在「学习中」—— 旧池子会整个漏掉它
+    dignity: {
+      s: 1, i: 0, e: 2.5, d: dayN, r: 2, l: 3, a: 3, c: 0, k: 0,
+      fd: dayN - 1, ld: dayN, bd: dayN, ms: 3000, p: 0, lt: dayN,
+    },
+  },
+  mistakes: [], days: {}, streak: 0, lastDay: "",
+  types: { en2cn: { a: 0, c: 0, ms: 0 }, cn2en: { a: 0, c: 0, ms: 0 }, spell: { a: 0, c: 0, ms: 0 } },
+  settings: { newPerDay: 0, drawCount: 4, useDueQueue: false },
+});
+const orderRaw = await evalJs(`(() => {
+  const picked = window.__cvt.sampleByProficiency(4);
+  return JSON.stringify({
+    picked,
+    pool: window.__cvt.learnedCount(),
+    wbId: window.__cvt.stateInfo().wbId,
+    effs: picked.map((w) => window.__cvt.effProfOf(w)),
+  });
+})()`);
+const ord = JSON.parse(orderRaw);
+check("⭐ 「学习中」的题也在抽取池里（答错的题不能被排除在池外）",
+  ord.pool === 4 && ord.picked.includes('dignity'),
+  `池 ${ord.pool} 个 / 书 ${ord.wbId} → ${ord.picked.join(' → ')}`);
+check("⭐ 0% 的两道排最前（同正确率时错得多的优先）",
+  ord.picked[0] === 'dignity' && ord.picked[1] === 'forward',
+  ord.picked.join(' → '));
+check("⭐ 正确率优先于遗忘衰减（100% 但久没碰的不许排第一）",
+  ord.picked.indexOf('utmost') > ord.picked.indexOf('forward'),
+  `${ord.picked.join(' → ')}（eff ${JSON.stringify(ord.effs)}）`);
+check("⭐ 一次没考过的排最后（刚学会 ≠ 最生疏）",
+  ord.picked[ord.picked.length - 1] === 'mischief',
+  ord.picked.join(' → '));
 
 // ⑥ 答对/答错对熟练度与计时的影响（走真实 UI 作答，再读存档值）
 const ruleProbe = await evalJs(`(() => {
