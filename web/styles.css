@@ -5,6 +5,12 @@
    全部字体走本机字体栈 —— 这个应用必须完全离线可用。
    ============================================================ */
 
+/* 触摸端的两件事必须压住（2026-12-13 用户真机反馈：「手机上一闪一闪」）：
+   ① Android WebView 的默认点按高亮 = 40% 的 #33B5E5，整块卡片会被刷成浅蓝；
+   ② :hover 在触摸上会「粘住」，点过的选项一直白底深框。
+   所以高亮一律透明，:hover 只在真有指针（hover: hover）的设备上生效。 */
+* { -webkit-tap-highlight-color: transparent; }
+
 :root {
   --paper:        #f2ece0;
   --paper-deep:   #e7ddc9;
@@ -121,7 +127,6 @@ body {
   padding: 6px 14px; border-radius: 4px; letter-spacing: .04em;
   transition: background .18s ease, color .18s ease, box-shadow .18s ease;
 }
-.mode-btn:hover { color: var(--ink); background: rgba(255, 255, 255, .5); }
 .mode-btn[aria-selected="true"] {
   background: var(--card); color: var(--ink); font-weight: 600;
   box-shadow: var(--shadow-sm);
@@ -175,7 +180,6 @@ body {
   cursor: pointer; outline: none;
   transition: transform .3s cubic-bezier(.2, .8, .2, 1), box-shadow .3s ease, border-color .3s ease;
 }
-.card:hover { transform: translateY(-2px); }
 .card:focus-visible { border-color: var(--ink-2); box-shadow: var(--shadow-lg), 0 0 0 4px rgba(168, 50, 30, .13); }
 .card.flip { animation: flip .42s cubic-bezier(.2, .8, .2, 1); }
 @keyframes flip {
@@ -248,7 +252,6 @@ body {
   font-size: 13px; line-height: 1; display: grid; place-items: center;
   transition: transform .16s ease, background .16s ease, border-color .16s ease;
 }
-.speak:hover { background: #fff; border-color: var(--ink-2); transform: scale(1.08); }
 .speak:active { transform: scale(.94); }
 .speak.playing { animation: pulse .9s ease infinite; }
 @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(39, 96, 76, .34); } 50% { box-shadow: 0 0 0 8px rgba(39, 96, 76, 0); } }
@@ -348,7 +351,6 @@ body {
 
 .grade i { font-family: var(--font-mono); font-style: normal; font-size: 11px; opacity: .5;
            border: 1px solid currentColor; border-radius: 3px; padding: 1px 5px; }
-.grade:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .grade:active { transform: translateY(0) scale(.985); }
 /*
  * 手机上单个推进按钮撑满卡片宽度（2026-11-02 用户报告：~104px 的
@@ -393,7 +395,6 @@ body {
   transition: transform .14s ease, box-shadow .18s ease, color .18s ease;
 }
 .sub-btn small, .quiz-bar .btn small { font-size: 11px; color: var(--ink-3); letter-spacing: .04em; }
-.sub-btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); color: var(--ink); }
 .sub-btn:active { transform: translateY(0) scale(.985); }
 .quiz-bar .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
@@ -475,7 +476,6 @@ body {
 /* 破坏性按钮平时禁用（复选确认，2026-11-01）：淡出 + 禁用手势，
    hover 不得点亮（默认 .btn.danger:hover 会给印章红，禁用态必须压回原样） */
 .dz-row .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; background: var(--card); }
-.dz-row .btn:disabled:hover { border-color: var(--rule-strong); color: var(--ink-2); background: var(--card); }
 /* 复选确认：放在按钮旁、后果说明之前 —— 确认发生在看得见后果的地方 */
 .dz-row .dz-ack {
   display: flex; align-items: center; gap: 6px;
@@ -495,9 +495,6 @@ body {
   .dz-row .dz-ack { white-space: normal; }
 }
 
-.grade.g0:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
-.grade.g1:hover { border-color: var(--amber); color: var(--amber); background: #fdf8ee; }
-.grade.g2:hover { border-color: var(--jade); color: var(--jade); background: #f1f7f4; }
 
 .grades.locked { opacity: .34; pointer-events: none; filter: saturate(.4); }
 
@@ -510,8 +507,6 @@ body {
   box-shadow: var(--shadow-sm);
   transition: transform .14s ease, border-color .18s ease, color .18s ease;
 }
-.bnav:hover { transform: translateY(-2px); border-color: var(--ink-2); color: var(--ink); }
-.bnav-mark:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
 .bnav-mark.on { border-color: var(--seal); color: #fdf6ec; background: var(--seal); }
 
 .kbd-hint { margin: 0; font-size: 12px; color: var(--ink-3); letter-spacing: .06em; text-align: center; }
@@ -545,10 +540,7 @@ kbd {
   font-family: var(--font-cn); font-size: 14px; color: var(--ink-2); letter-spacing: .05em;
   transition: transform .14s ease, border-color .18s ease, color .18s ease, background .18s ease;
 }
-.btn:hover { transform: translateY(-2px); border-color: var(--ink-2); color: var(--ink); }
 .btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.btn.primary:hover { background: #000; color: #fff; }
-.btn.danger:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
 
 /* ---------------- 自绘确认层（替代 window.confirm） ---------------- */
 /*
@@ -654,7 +646,6 @@ kbd {
   background: rgba(168, 50, 30, .07); border: 1px solid rgba(168, 50, 30, .26); color: var(--seal);
   cursor: pointer; transition: background .16s ease;
 }
-.mk:hover { background: rgba(168, 50, 30, .16); }
 .mk-empty { color: var(--ink-3); font-size: 13px; }
 
 .settings { display: flex; flex-wrap: wrap; gap: 18px 30px; align-items: center; }
@@ -744,7 +735,6 @@ kbd {
 .opt:nth-child(2) { animation-delay: .06s; }
 .opt:nth-child(3) { animation-delay: .10s; }
 .opt:nth-child(4) { animation-delay: .14s; }
-.opt:hover:not(:disabled) { transform: translateX(3px); border-color: var(--ink-2); background: #fff; box-shadow: var(--shadow-sm); }
 .opt:disabled { cursor: default; }
 .opt .k {
   flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--ink-3);
@@ -809,7 +799,6 @@ kbd {
   cursor: pointer; text-align: left; width: 100%;
   transition: border-color .16s ease, background .16s ease;
 }
-.wk:hover { border-color: var(--ink-2); background: #fff; }
 .wk-word { font-family: var(--font-display); font-size: 15px; min-width: 8.5em; }
 .wk-def { font-size: 12.5px; color: var(--ink-2); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wk-acc { font-family: var(--font-mono); font-size: 12px; color: var(--seal); white-space: nowrap; }
@@ -824,7 +813,6 @@ kbd {
   font-family: var(--font-cn); font-size: 13.5px; color: var(--ink-3); letter-spacing: .06em;
   transition: border-color .16s ease, color .16s ease, background .16s ease;
 }
-.dunno:hover { border-color: var(--ink-2); color: var(--ink); background: rgba(255, 255, 255, .6); }
 .dunno kbd { margin-left: 6px; }
 
 /* 记忆停顿提示：让「停在答案上」这件事是可预期的，而不是干等 */
@@ -843,7 +831,6 @@ kbd {
   font-size: 13px; line-height: 1;
   transition: transform .16s ease, border-color .16s ease, background .16s ease;
 }
-.speak-inline:hover { background: #fff; border-color: var(--ink-2); transform: scale(1.08); }
 
 /* 「本条已修正」：你在照着书背，如果应用的定义和书不一样，必须让你知道 */
 .fix-note {
@@ -922,7 +909,6 @@ kbd {
 
 .counters .ctr { cursor: pointer; border-radius: 4px; padding: 2px 6px; margin: -2px -6px;
                  transition: background .16s ease; }
-.counters .ctr:hover { background: rgba(190, 176, 148, .3); }
 
 @media (max-width: 720px) {
   .opt { font-size: 15px; padding: 10px 12px; }
@@ -1136,3 +1122,30 @@ kbd {
 /* 统计页用时曲线的题库题型配色 */
 .times-bar.t-single { background: var(--jade); }
 .times-bar.t-multi { background: var(--amber); }
+
+/* ============ 指针设备专属：hover ============ */
+/* 为什么集中放这里：触摸端没有真 hover —— 点一下就"点亮"并一直粘着，
+   表现就是点过的卡片被顶起 2px、选项白底深框（见上面的说明）。
+   用 @media (hover: hover) 只让有指针的设备吃到这些规则。 */
+@media (hover: hover) {
+  .mode-btn:hover { color: var(--ink); background: rgba(255, 255, 255, .5); }
+  .card:hover { transform: translateY(-2px); }
+  .speak:hover { background: #fff; border-color: var(--ink-2); transform: scale(1.08); }
+  .grade:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+  .sub-btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); color: var(--ink); }
+  .dz-row .btn:disabled:hover { border-color: var(--rule-strong); color: var(--ink-2); background: var(--card); }
+  .grade.g0:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
+  .grade.g1:hover { border-color: var(--amber); color: var(--amber); background: #fdf8ee; }
+  .grade.g2:hover { border-color: var(--jade); color: var(--jade); background: #f1f7f4; }
+  .bnav:hover { transform: translateY(-2px); border-color: var(--ink-2); color: var(--ink); }
+  .bnav-mark:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
+  .btn:hover { transform: translateY(-2px); border-color: var(--ink-2); color: var(--ink); }
+  .btn.primary:hover { background: #000; color: #fff; }
+  .btn.danger:hover { border-color: var(--seal); color: var(--seal); background: #fdf4f1; }
+  .mk:hover { background: rgba(168, 50, 30, .16); }
+  .opt:hover:not(:disabled) { transform: translateX(3px); border-color: var(--ink-2); background: #fff; box-shadow: var(--shadow-sm); }
+  .wk:hover { border-color: var(--ink-2); background: #fff; }
+  .dunno:hover { border-color: var(--ink-2); color: var(--ink); background: rgba(255, 255, 255, .6); }
+  .speak-inline:hover { background: #fff; border-color: var(--ink-2); transform: scale(1.08); }
+  .counters .ctr:hover { background: rgba(190, 176, 148, .3); }
+}

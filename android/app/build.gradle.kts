@@ -35,7 +35,7 @@ android {
         minSdk = 26
         targetSdk = 36
 
-        versionCode = 5
+        versionCode = 6
         // Single source of truth stays the web app's package.json; this mirrors
         // it. The web UI shows its own version, so the two must not drift.
         // 1.0.2 = 熟练度×遗忘曲线新机制；1.0.3 = 测验板块空态 + 清除数据复选确认；
