@@ -264,6 +264,24 @@ check("不显示全零成绩单", A0.gridHidden === true);
 check("唯一动作是「去学习」", A0.goLearnShown === true);
 await shot("cdp-0-quiz-empty.png");
 
+/* ---------- A0b. 默认每日上限 200 与词库侧设置文案 ---------- */
+console.log("\n--- A0b. 默认每日上限 200 + 设置页文案 ---");
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(400);
+const A0b = JSON.parse(await evalJs(`JSON.stringify({
+  newPerDay: document.getElementById('setNew').value,
+  lblNew: document.getElementById('lblNew').textContent,
+  rowSpeakHidden: document.getElementById('rowSpeak').hidden,
+  rowPosHidden: document.getElementById('rowPos').hidden,
+  resetMistakes: document.getElementById('resetMistakes').textContent,
+})`));
+check("⭐ 默认每日新词上限 = 200", A0b.newPerDay === "200", `setNew=${A0b.newPerDay}`);
+check("词库侧设置文案与控件正常", A0b.lblNew === "每日新词上限" &&
+  A0b.rowSpeakHidden === false && A0b.rowPosHidden === false &&
+  A0b.resetMistakes === "清空错词本", JSON.stringify(A0b));
+await evalJs(`document.querySelector('.mode-btn[data-mode="quiz"]').click(); true`);
+await sleep(300);
+
 /* ---------- A. 点「去学习」→ 新词只教不考 ---------- */
 console.log("\n--- A. 点「去学习」→ 学习卡（新词只教不考） ---");
 await evalJs(`document.getElementById('doneGoLearn').click()`);
@@ -1855,7 +1873,7 @@ console.log("\n--- S. 清除数据（分级） ---");
 /*
  * 2026-10-30：原来只有一个「清空进度」，而它走 blankProgress() —— 里面含
  * `settings: {...DEFAULT_SETTINGS}`，于是**用户调的设置被一起重置**。
- * 实测：newPerDay=7 / memorizeMs=5000 / showPos=false 点一次清空就变回 20/0/true。
+ * 实测：newPerDay=7 / memorizeMs=5000 / showPos=false 点一次清空就变回 200/0/true。
  * 用户要清的是学习记录，不是自己的偏好，所以拆成四个粒度，并钉死各自边界。
  */
 const richProg = {
@@ -1943,7 +1961,7 @@ check("清空错词本：清单清空，其余全留",
 const c2 = await clearWith("resetSettings");
 check("恢复默认设置：设置回默认，进度全留",
   !c2.missing && !c2.notGated && !c2.notEnabled
-    && c2.newPerDay === 20 && c2.memorizeMs === 0 && c2.showPos === true
+    && c2.newPerDay === 200 && c2.memorizeMs === 0 && c2.showPos === true
     && c2.cards === 2 && c2.mistakes === 1,
   JSON.stringify(c2));
 
@@ -1959,7 +1977,7 @@ check("⭐ 清空学习进度：卡片/错词本/统计都清，但**设置保�
 const c4 = await clearWith("factoryBtn");
 check("全部恢复出厂：进度与设置一起清",
   !c4.missing && !c4.notGated && !c4.notEnabled
-    && c4.cards === 0 && c4.newPerDay === 20 && c4.memorizeMs === 0 && c4.showPos === true,
+    && c4.cards === 0 && c4.newPerDay === 200 && c4.memorizeMs === 0 && c4.showPos === true,
   JSON.stringify(c4));
 
 check("四个清除按钮都在设置板块里",
@@ -2292,6 +2310,23 @@ check("⭐ 题库 JSON 导入成功（kind=quiz 认成一本书）", t1.isQuiz &
 check("章节解析正确且保持原顺序", t1.info.chapters.join("/") === "甲章/乙章", t1.info.chapters.join("/"));
 check("顶栏按「题」计数", /5 题/.test(t1.wbName), t1.wbName);
 check("书列表标出「题库」徽记", t1.tags.includes("题库"), t1.tags.join(","));
+const t1copy = JSON.parse(await evalJs(`JSON.stringify({
+  lblNew: document.getElementById('lblNew').textContent,
+  rowSpeakHidden: document.getElementById('rowSpeak').hidden,
+  rowPosHidden: document.getElementById('rowPos').hidden,
+  resetMistakes: document.getElementById('resetMistakes').textContent,
+  resetMistakesHint: document.getElementById('resetMistakesHint').textContent,
+  resetBtnHint: document.getElementById('resetBtnHint').innerHTML,
+  goFlashBad: document.getElementById('goFlashBadLabel').textContent,
+  bookMgrTitle: document.getElementById('bookMgrTitle').textContent,
+})`));
+check("⭐ 题库模式设置页文案全用「题」", t1copy.lblNew === "每日新题上限" &&
+  t1copy.resetMistakes === "清空错题本" && t1copy.goFlashBad === "不会" &&
+  t1copy.resetMistakesHint.includes("答错过的题") &&
+  t1copy.resetBtnHint.includes("当前题库") &&
+  t1copy.bookMgrTitle.includes("题库"), JSON.stringify(t1copy));
+check("⭐ 题库隐藏词库专属的朗读与词性徽记设置", t1copy.rowSpeakHidden === true &&
+  t1copy.rowPosHidden === true, JSON.stringify(t1copy));
 
 // ② 学习卡：题干 + 正确答案 + 选项摊开（第一次只教不考）
 await evalJs(`document.querySelector('.mode-btn[data-mode="learn"]').click(); true`);
@@ -2493,6 +2528,17 @@ const t5 = JSON.parse(await evalJs(`JSON.stringify({
 check("⭐ 切回词库后题库分支全部退场", t5.isQuiz === false && t5.cur === "cet6" &&
   t5.chapterBar === true, `cur=${t5.cur} chapterBarHidden=${t5.chapterBar}`);
 check("词库页不显示章节筛选条（词库不受影响）", t5.quizTagCount >= 1, `题库徽记仍留在列表里 ${t5.quizTagCount} 个`);
+const t5copy = JSON.parse(await evalJs(`JSON.stringify({
+  lblNew: document.getElementById('lblNew').textContent,
+  rowSpeakHidden: document.getElementById('rowSpeak').hidden,
+  rowPosHidden: document.getElementById('rowPos').hidden,
+  resetMistakes: document.getElementById('resetMistakes').textContent,
+  goFlashBad: document.getElementById('goFlashBadLabel').textContent,
+})`));
+check("⭐ 切回词库后「词」文案全部复原", t5copy.lblNew === "每日新词上限" &&
+  t5copy.rowSpeakHidden === false && t5copy.rowPosHidden === false &&
+  t5copy.resetMistakes === "清空错词本" && t5copy.goFlashBad === "不认识",
+  JSON.stringify(t5copy));
 
 /* ---- ④ 多选空格提交（2.1.1）----
    用一本**全新的两题小题库**来测：前面那 5 道题已经被答过几道，

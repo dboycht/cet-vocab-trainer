@@ -153,7 +153,7 @@ function normTyped(s) {
 
 /* ---------------- 存储 ---------------- */
 const DEFAULT_SETTINGS = {
-  newPerDay: 20,
+  newPerDay: 200,
   /*
    * 每轮抽多少题（「抽最生疏的 N 个」的 N）。词库与题库共用，默认 20。
    * 2026-12-02 替换掉旧的 `reviewPerDay`（每日复习上限=200）：
@@ -964,6 +964,34 @@ function syncLearnBarLabels() {
   set('new', quiz ? '回到学新题<small>主线</small>' : '回到学新词<small>主线</small>');
 }
 
+/**
+ * 题库模式下的静态文案跟着书类型走：index.html 里写死的「词」在题库里说不通。
+ * 朗读与词性徽记是词库专属（题库没有读音、没有词性），直接隐藏两行设置。
+ * 切书与每次进入设置页都会调用，保证来回切换不残留上一本书的措辞。
+ */
+function syncQuizCopy() {
+  const quiz = isQuizBook();
+  const bad = $('goFlashBadLabel');
+  if (bad) bad.textContent = quiz ? '不会' : '不认识';
+  const rowSpeak = $('rowSpeak');
+  if (rowSpeak) rowSpeak.hidden = quiz;
+  const rowPos = $('rowPos');
+  if (rowPos) rowPos.hidden = quiz;
+  const rmBtn = $('resetMistakes');
+  if (rmBtn) rmBtn.textContent = quiz ? '清空错题本' : '清空错词本';
+  const rmAck = $('ackResetMistakesLabel');
+  if (rmAck && rmAck.lastChild) rmAck.lastChild.textContent = quiz
+    ? '我确认清空错题本（不可撤销）' : '我确认清空错词本（不可撤销）';
+  const rmHint = $('resetMistakesHint');
+  if (rmHint) rmHint.textContent = quiz
+    ? '只清「答错过的题」清单；卡片、统计、设置都不动'
+    : '只清「答错过的词」清单；卡片、统计、设置都不动';
+  const rbHint = $('resetBtnHint');
+  if (rbHint) rbHint.innerHTML = quiz
+    ? '清掉<b>当前题库</b>的卡片与统计；<b>你的设置与其他词库 / 题库不受影响</b>（不可撤销）'
+    : '清掉<b>当前词库</b>的卡片与统计；<b>你的设置与其他词库不受影响</b>（不可撤销）';
+}
+
 /* ---------------- 队列 ---------------- */
 /**
  * 抽取池 = **有卡就算**（含「学习中」）。
@@ -1399,7 +1427,7 @@ function setStateLabel(rec, isLearn) {
   const s = c ? c.s : STATE.NEW;
   el.textContent = c && c.s === STATE.REVIEW && c.i >= 21 ? '复习中 · 长间隔'
     : c && c.s === STATE.REVIEW ? `复习中 · ${c.i}天`
-    : STATE_LABEL[s];
+    : (isQuizBook() && s === STATE.NEW ? '新题' : STATE_LABEL[s]);
   el.className = `card-state ${STATE_CLASS[s]}`;
 }
 
@@ -2388,6 +2416,7 @@ function renderStats() {
  */
 function renderSettings() {
   const st = progress.settings;
+  syncQuizCopy();
   $('lblNew').textContent = isQuizBook() ? '每日新题上限' : '每日新词上限';
   $('setNew').value = st.newPerDay;
   $('setDraw').value = st.drawCount;
@@ -2420,13 +2449,13 @@ function renderSettings() {
     <div class="about-row"><span>当前书</span><b>${wb ? `${wb.name} · ${wb.words.length} ${unitOf()}` : '—'}</b></div>
     <div class="about-row"><span>类型</span><b>${isQuizBook() ? '题库（选择题）' : '词库'}</b></div>
     <div class="about-row"><span>来源</span><b>${wb?.source || '—'}</b></div>
-    <div class="about-row"><span>已装词库</span><b>${bookList.length} 本（内置 ${builtinN} · 导入 ${importedN}），各自独立记录</b></div>
+    <div class="about-row"><span>已装书库</span><b>${bookList.length} 本（内置 ${builtinN} · 导入 ${importedN}），各自独立记录</b></div>
     ${isQuizBook() ? '' : `<div class="about-row"><span>助记</span><b>${state.tips.size} / ${wb?.words.length ?? 0} 条</b></div>`}
     <div class="about-row"><span>学习记录</span><b>${cards} 张卡 · ${days} 天${firstUse !== '—' ? `（最早 ${firstUse}）` : ''}</b></div>
     <div class="about-row"><span>许可</span><b>CC BY-NC 4.0</b></div>
     <p class="muted small">
       进度只存在本机（浏览器 localStorage / 手机应用内），不上传任何服务器。
-      应用完全离线可用：词库与助记都随安装包一起提供，运行时不联网。
+      应用完全离线可用：词库、题库与助记都随安装包一起提供，运行时不联网。
     </p>
     <p class="muted small">
       <b>Copyright (c) Toki Mizuki 2026 — 违者必究。</b><br>
@@ -2585,11 +2614,12 @@ function wireEvents() {
     if (m === 'stats' || m === 'settings') { setMode('learn'); return; }
     const built = buildQueue(m === 'learn' ? { only: 'new' } : { only: 'review' });
     if (!built.q.length) {
+      const u = unitOf();
       toast(m === 'learn'
         ? (progress.settings.newPerDay === 0
-            ? '每日新词上限是 0，先到「设置」里调高'
-            : '今天的新词学完了，明天再来（或调高每日上限）')
-        : '暂时没有可复习的词 —— 先去「学习」学一批吧');
+            ? `每日新${u}上限是 0，先到「设置」里调高`
+            : `今天的新${u}学完了，明天再来（或调高每日上限）`)
+        : `暂时没有可复习的${u} —— 先去「学习」学一批吧`);
       showDone();
       return;
     }
@@ -3000,12 +3030,13 @@ function resetProgress() {
  */
 function resetMistakes() {
   const n = progress.mistakes.length;
-  if (!n) { toast('错词本已经是空的'); return; }
+  const book = isQuizBook() ? '错题本' : '错词本';
+  if (!n) { toast(`${book}已经是空的`); return; }
   progress.mistakes = [];
   flushProgress();
   renderSettings();
   renderStats();
-  toast(`已清空错词本（${n} 个词）`);
+  toast(`已清空${book}（${n} ${isQuizBook() ? '道' : '个'}${unitOf()}）`);
 }
 
 /**
@@ -3286,6 +3317,7 @@ async function activateBook(id) {
   // 题库的「章节」下拉会跟着词库一起留在屏幕上（门禁抓到过）。
   updateChapterBar();
   syncLearnBarLabels();
+  syncQuizCopy();
   // 背景水印是按书来的：题库里还印着「六级词汇」就露馅了
   const wm = document.querySelector('.bg-watermark');
   if (wm) wm.textContent = isQuizBook() ? '题库 · 客观判分' : '大学英语六级词汇 · 乱序';
@@ -3296,14 +3328,14 @@ async function activateBook(id) {
 async function switchToBook(id, opts = {}) {
   if (!id || id === state.wbId) return true;
   const entry = bookList.find((b) => b.id === id);
-  if (!entry) { toast('词库不存在'); return false; }
+  if (!entry) { toast(isQuizBook() ? '题库不存在' : '词库不存在'); return false; }
   const board = boardOf(state.mode);
   const sessionLive = board !== 'stats' && board !== 'settings' &&
     (state.phase === 'answered' || (state.queue.length > 0 && !state.done));
   if (!opts.force && sessionLive) {
     const ok = await askConfirm({
       title: `切换到「${entry.name}」？`,
-      body: '当前这一轮还没走完，切换会丢弃本轮队列。已答过的题都计入原词库的成绩，不受影响。',
+      body: `当前这一轮还没走完，切换会丢弃本轮队列。已答过的题都计入原${isQuizBook() ? '题库' : '词库'}的成绩，不受影响。`,
       okText: '切换', danger: false,
     });
     if (!ok) return false;
@@ -3718,8 +3750,8 @@ async function deleteBook(id) {
     title: `删除「${entry.name}」？`,
     body: `将删除这本 ${entry.count} ${entry.kind === 'quiz' ? '道题的题库' : '词的词库'}` +
       (meta.cards ? `，以及它的全部学习记录（${meta.cards} 张卡 · ${meta.days} 天）` : '（它还没有学习记录）') +
-      '。内置词库不受影响，删除无法撤销。',
-    okText: '删除词库',
+      '。内置词库 / 题库不受影响，删除无法撤销。',
+    okText: entry.kind === 'quiz' ? '删除题库' : '删除词库',
   });
   if (!ok) return;
   await deleteImportedBook(id);

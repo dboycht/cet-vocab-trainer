@@ -145,7 +145,7 @@
       <div class="grades" id="grades">
         <button class="grade g2" id="goLearn"><b>记住了，开始学</b><i>空格</i></button>
         <button class="grade g2" id="goNext" hidden><b>下一个</b><i>空格</i></button>
-        <button class="grade g0" id="goFlashBad" hidden><b>不认识</b><i>1</i></button>
+        <button class="grade g0" id="goFlashBad" hidden><b id="goFlashBadLabel">不认识</b><i>1</i></button>
         <button class="grade g1" id="goFlashMeh" hidden><b>模糊</b><i>2</i></button>
         <button class="grade g2" id="goFlashGood" hidden><b>认识</b><i>3</i></button>
       </div>
@@ -263,11 +263,11 @@
 
       <h3 class="panel-sub">显示与朗读</h3>
       <div class="settings">
-        <label class="chk"><input type="checkbox" id="setSpeak"> 自动朗读单词</label>
-        <label class="chk"><input type="checkbox" id="setPos"> 显示词性徽记</label>
+        <label class="chk" id="rowSpeak"><input type="checkbox" id="setSpeak"> 自动朗读单词</label>
+        <label class="chk" id="rowPos"><input type="checkbox" id="setPos"> 显示词性徽记</label>
       </div>
 
-      <h3 class="panel-sub" id="bookMgrTitle">词库管理 <span class="muted">多词库并存，每本书的学习记录独立、互不干扰；点顶栏书名也能到这</span></h3>
+      <h3 class="panel-sub" id="bookMgrTitle">词库 / 题库管理 <span class="muted">多词库并存，每本书的学习记录独立、互不干扰；点顶栏书名也能到这</span></h3>
       <!--
         词库管理（2.0.0）：内置书来自 assets/wordbooks/（不可删）；
         导入书的数据本体存 IndexedDB（localStorage 兜底），可重命名、可删除。
@@ -276,16 +276,16 @@
       -->
       <div class="bookmgr" id="bookMgr">
         <div class="booklist" id="bookList"></div>
-        <p class="muted small" id="bookEmpty" hidden>还没有任何词库。</p>
+        <p class="muted small" id="bookEmpty" hidden>还没有任何词库或题库。</p>
         <div class="import-zone">
           <div class="data-actions">
-            <button class="btn" id="wbImportFileBtn">导入词库文件</button>
+            <button class="btn" id="wbImportFileBtn">导入词库 / 题库文件</button>
             <input type="file" id="wbImportFile" accept=".json,.txt,.csv,text/plain,application/json" hidden>
           </div>
           <textarea id="wbPaste" rows="3"
             placeholder="或把词表直接粘贴到这里（每行：单词 + 制表符 / 竖线 / 分号 / 逗号 / 连续空格 + 释义）"></textarea>
           <div class="paste-row">
-            <input type="text" id="wbPasteName" maxlength="40" placeholder="词库名称（留空自动取名）">
+            <input type="text" id="wbPasteName" maxlength="40" placeholder="词库 / 题库名称（留空自动取名）">
             <button class="btn primary" id="wbPasteBtn">导入粘贴内容</button>
           </div>
         </div>
@@ -316,8 +316,8 @@
       <div class="settings danger-zone">
         <div class="dz-row">
           <button class="btn danger" id="resetMistakes" disabled>清空错词本</button>
-          <label class="dz-ack"><input type="checkbox" id="ackResetMistakes">我确认清空错词本（不可撤销）</label>
-          <small>只清「答错过的词」清单；卡片、统计、设置都不动</small>
+          <label class="dz-ack" id="ackResetMistakesLabel"><input type="checkbox" id="ackResetMistakes">我确认清空错词本（不可撤销）</label>
+          <small id="resetMistakesHint">只清「答错过的词」清单；卡片、统计、设置都不动</small>
         </div>
         <div class="dz-row">
           <button class="btn" id="resetSettings" disabled>恢复默认设置</button>
@@ -327,7 +327,7 @@
         <div class="dz-row">
           <button class="btn danger" id="resetBtn" disabled>清空学习进度</button>
           <label class="dz-ack"><input type="checkbox" id="ackResetBtn">我确认清空学习进度（建议先导出备份）</label>
-          <small>清掉<b>当前词库</b>的卡片与统计；<b>你的设置与其他词库不受影响</b>（不可撤销）</small>
+          <small id="resetBtnHint">清掉<b>当前词库</b>的卡片与统计；<b>你的设置与其他词库不受影响</b>（不可撤销）</small>
         </div>
         <div class="dz-row">
           <button class="btn danger" id="factoryBtn" disabled>全部恢复出厂</button>

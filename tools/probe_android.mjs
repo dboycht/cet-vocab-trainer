@@ -532,7 +532,7 @@ check("⭐ 真机·清空学习进度：进度清空但**设置保留**",
 const d4 = await devClear("factoryBtn");
 check("真机·全部恢复出厂：进度与设置一起清",
   !d4.missing && !d4.notGated && !d4.notEnabled && !d4.noAck
-    && d4.cards === 0 && d4.newPerDay === 20 && d4.showPos === true, JSON.stringify(d4));
+    && d4.cards === 0 && d4.newPerDay === 200 && d4.showPos === true, JSON.stringify(d4));
 
 /* ---------- J2. 真机·测验板块空态（2026-11-01 新增行为） ---------- */
 /*
