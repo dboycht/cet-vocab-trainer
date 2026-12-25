@@ -26,9 +26,10 @@
     </div>
 
     <nav class="modes" id="modes" role="tablist" aria-label="板块">
-      <!-- 四个板块各管一件事：学新词 / 考已学 / 看数据 / 调设置 -->
+      <!-- 五个板块各管一件事：学新词 / 考已学 / 按章节遍历刷题 / 看数据 / 调设置 -->
       <button class="mode-btn" data-mode="learn" role="tab" aria-selected="false">学习</button>
       <button class="mode-btn" data-mode="quiz" role="tab" aria-selected="true">测验</button>
+      <button class="mode-btn" data-mode="practice" role="tab" aria-selected="false">刷题</button>
       <button class="mode-btn" data-mode="stats" role="tab" aria-selected="false">统计</button>
       <button class="mode-btn" data-mode="settings" role="tab" aria-selected="false">设置</button>
     </nav>
@@ -54,7 +55,7 @@
       <button class="sub-btn" data-submode="new">回到学新词<small>主线</small></button>
     </div>
 
-    <!-- 题库（2.1.0）：按章节筛题。只在题库书里出现，词库书完全不受影响 -->
+    <!-- 章节筛选条：题库书与「刷题」板块显示（2.1.4）；无章节的书按每批次题数虚拟分章 -->
     <div class="subbar quiz-chapters" id="chapterBar" hidden>
       <span class="subbar-label">章节</span>
       <select id="chapterSel" aria-label="按章节筛题"></select>
@@ -230,6 +231,13 @@
              旧名字看着像"一天最多复习多少"，实际只被当成一轮的长度用，
              而且和新机制「抽最生疏的 N 个」叠在一起时，界面上的数字解释不清。 -->
         <label><span id="lblDraw">每轮抽取数量</span> <input type="number" id="setDraw" min="1" max="200" step="5"></label>
+        <label>刷题顺序
+          <select id="setPracticeOrder">
+            <option value="order">按原顺序</option>
+            <option value="random">随机打乱</option>
+            <option value="weakest">由生到熟</option>
+          </select>
+        </label>
         <label>答对后的记忆停顿
           <select id="setMemorize">
             <option value="0">手动（我自己按空格）</option>

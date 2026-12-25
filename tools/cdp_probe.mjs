@@ -2723,6 +2723,174 @@ check("⭐ 6 个选项：按屏幕上那段文字作答 → 判对（映射没�
   `源答案 ${six.srcAnswer}（${six.pickedText}）在屏幕上标为 ${six.pickedLabel} → ${six.verdict}`);
 
 
+/* ---------- N. 刷题板块（2.1.4）：虚拟分章 + 不计成绩遍历 ---------- */
+console.log("\n--- N. 刷题板块（2.1.4） ---");
+const wordN = (i) => {
+  let s = '', n = i;
+  do { s = String.fromCharCode(97 + (n % 26)) + s; n = Math.floor(n / 26) - 1; } while (n >= 0);
+  return s;
+};
+const N223_TEXT = Array.from({ length: 223 }, (_, i) => `${wordN(i)}\t释义${i + 1}`).join('\n');
+
+// 先回设置页，切到内置词库 cet6（2083 词，无原生章节）
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(400);
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('#bookList .bk-row')].find(r => r.dataset.id === 'cet6');
+  if (row) row.querySelector('[data-act="use"]')?.click();
+  return true;
+})()`);
+await sleep(900);
+await evalJs(`(() => { if (!document.getElementById('modal').hidden) document.getElementById('modalOk').click(); return true; })()`);
+await sleep(800);
+
+const n1 = JSON.parse(await evalJs(`JSON.stringify({
+  order: document.getElementById('setPracticeOrder').value,
+  orderOpts: [...document.getElementById('setPracticeOrder').options].map(o => o.value),
+  batchInputs: [...document.querySelectorAll('.bk-batch-input')].map(i => i.dataset.batchBook),
+  cet6Batch: document.querySelector('.bk-batch-input[data-batch-book="cet6"]')?.value,
+})`));
+check("⭐ 设置里有刷题顺序切换（原顺序 / 随机 / 由生到熟）",
+  n1.order === "order" && n1.orderOpts.join("/") === "order/random/weakest", JSON.stringify(n1));
+check("⭐ 无章节的书行后有「每批次 XX 题」输入框（含内置 cet6）",
+  n1.batchInputs.includes("cet6") && n1.cet6Batch === "20", JSON.stringify(n1));
+
+// 导入 223 词，走真实输入框把每批次设为 20 ⇒ 12 章（末章 3 题）
+await evalJs(`window.__cvt.importFromText(${JSON.stringify(N223_TEXT)}, '223词分章测试')`);
+await sleep(1800);
+const nBookId = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.booksInfo().list.find(b => b.name === '223词分章测试')?.id || '')`));
+check("⭐ 223 词词库导入成功", !!nBookId, nBookId);
+await evalJs(`(() => {
+  const inp = document.querySelector('.bk-batch-input[data-batch-book=${JSON.stringify(nBookId)}]');
+  if (!inp) throw new Error('batch input not found');
+  inp.value = '20';
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(400);
+await evalJs(`document.querySelector('.mode-btn[data-mode="practice"]').click(); true`);
+await sleep(600);
+const n2 = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.practiceInfo())`));
+check("⭐ 223 题、每批次 20 ⇒ 12 章，末章 3 题",
+  n2.chapters.length === 12 && n2.chapters[0].count === 20 && n2.chapters[11].count === 3,
+  `章数=${n2.chapters.length} 首章=${n2.chapters[0]?.count} 末章=${n2.chapters[11]?.count}`);
+check("⭐ 刷题默认选第 1 章，队列 = 该章 20 题按原顺序",
+  n2.filter === n2.chapters[0].key && n2.queue.length === 20 &&
+  n2.queue[0] === wordN(0) && n2.queue[19] === wordN(19),
+  `filter=${n2.filter} 首=${n2.queue[0]} 末=${n2.queue[19]}`);
+
+// 答一题后：反馈正常，但学习进度完全不变（不计成绩）
+const readProg = `(() => {
+  const id = window.__cvt.stateInfo().wbId;
+  const p = JSON.parse(localStorage.getItem('cvt:v2:book:' + id + ':progress') || '{}');
+  return JSON.stringify({ cards: Object.keys(p.cards || {}).length, mistakes: (p.mistakes || []).length, days: Object.keys(p.days || {}).length });
+})()`;
+const nProgBefore = JSON.parse(await evalJs(readProg));
+await evalJs(`document.getElementById('dunnoBtn').click(); true`);
+await sleep(400);
+const nProgAfter = JSON.parse(await evalJs(readProg));
+const nFb = JSON.parse(await evalJs(`JSON.stringify({
+  shown: !document.getElementById('feedback').hidden,
+  hold: document.getElementById('fbHold').textContent,
+  phase: window.__cvt.stateInfo().phase,
+})`));
+check("⭐ 刷题答一题：反馈显示且写明「不计成绩」", nFb.shown && nFb.hold.includes("不计成绩") && nFb.phase === "answered", JSON.stringify(nFb));
+check("⭐ 刷题不计成绩：卡片 / 错题本 / 统计天数全部不变",
+  JSON.stringify(nProgBefore) === JSON.stringify(nProgAfter),
+  `${JSON.stringify(nProgBefore)} → ${JSON.stringify(nProgAfter)}`);
+
+// 左上角换章节：第 2 章 20 题按原顺序
+await evalJs(`(() => {
+  const sel = document.getElementById('chapterSel');
+  sel.value = ${JSON.stringify(n2.chapters[1].key)};
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(500);
+const n3 = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.practiceInfo())`));
+check("⭐ 左上角选章节 → 遍历该章 20 题（原顺序）",
+  n3.filter === n2.chapters[1].key && n3.queue.length === 20 &&
+  n3.queue[0] === wordN(20) && n3.queue[19] === wordN(39),
+  `filter=${n3.filter} 首=${n3.queue[0]} 末=${n3.queue[19]}`);
+
+// 顺序切换：随机保持同集合，切回原顺序恢复原排列
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(300);
+await evalJs(`(() => {
+  const sel = document.getElementById('setPracticeOrder');
+  sel.value = 'random';
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(300);
+await evalJs(`document.querySelector('.mode-btn[data-mode="practice"]').click(); true`);
+await sleep(500);
+const n4 = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.practiceInfo())`));
+check("⭐ 刷题顺序改为「随机打乱」：同章题目集合不变",
+  n4.order === "random" && n4.queue.slice().sort().join("|") === n3.queue.slice().sort().join("|"),
+  `order=${n4.order} 题数=${n4.queue.length}`);
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(300);
+await evalJs(`(() => {
+  const sel = document.getElementById('setPracticeOrder');
+  sel.value = 'order';
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(300);
+await evalJs(`document.querySelector('.mode-btn[data-mode="practice"]').click(); true`);
+await sleep(500);
+const n5 = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.practiceInfo())`));
+check("⭐ 切回「按原顺序」：队列顺序复原", n5.queue.join("|") === n3.queue.join("|"),
+  `首=${n5.queue[0]} 末=${n5.queue[n5.queue.length - 1]}`);
+
+// 原生章节优先：切到「探针题库」（甲章 / 乙章），刷题沿用原生章节且不显示每批次输入框
+await evalJs(`document.querySelector('.mode-btn[data-mode="settings"]').click(); true`);
+await sleep(300);
+const nQuizId = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.booksInfo().list.find(b => b.name === '探针题库')?.id || '')`));
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('#bookList .bk-row')].find(r => r.dataset.id === ${JSON.stringify(nQuizId)});
+  if (row) row.querySelector('[data-act="use"]')?.click();
+  return true;
+})()`);
+await sleep(900);
+await evalJs(`(() => { if (!document.getElementById('modal').hidden) document.getElementById('modalOk').click(); return true; })()`);
+await sleep(700);
+const n6 = JSON.parse(await evalJs(`JSON.stringify({
+  native: window.__cvt.quizInfo().chapters,
+  batchInputs: [...document.querySelectorAll('.bk-batch-input')].map(i => i.dataset.batchBook),
+})`));
+await evalJs(`document.querySelector('.mode-btn[data-mode="practice"]').click(); true`);
+await sleep(500);
+const n7 = JSON.parse(await evalJs(`JSON.stringify(window.__cvt.practiceInfo())`));
+check("⭐ 有原生章节的题库：刷题沿用原章节，不显示每批次输入框",
+  n7.chapters.length === n6.native.length && n7.chapters.every((c, i) => c.key === n6.native[i]) &&
+  !n6.batchInputs.includes(nQuizId),
+  `刷题章节=${n7.chapters.map(c => c.key).join("/")} 原生=${n6.native.join("/")}`);
+
+// 刷完一章 → 结算页写明不计成绩、不显示成绩单
+const nChapter = n7.chapters[0];
+for (let i = 0; i < nChapter.count; i++) {
+  await evalJs(`(() => { if (!document.getElementById('dunnoBtn').hidden) document.getElementById('dunnoBtn').click(); return true; })()`);
+  await sleep(250);
+  await evalJs(`(() => { if (!document.getElementById('goNext').hidden) document.getElementById('goNext').click(); return true; })()`);
+  await sleep(250);
+}
+const nDone = JSON.parse(await evalJs(`JSON.stringify({
+  shown: !document.getElementById('done').hidden,
+  title: document.getElementById('doneTitle').textContent,
+  text: document.getElementById('doneText').textContent,
+  gridHidden: document.getElementById('doneGrid').hidden,
+})`));
+check("⭐ 一章刷完的结算页写明不计成绩、不混进成绩单",
+  nDone.shown && nDone.text.includes("不计成绩") && nDone.gridHidden === true, JSON.stringify(nDone));
+
+// 回到测验板块，确保刷题没有污染主线的不计成绩口径（学习/测验仍正常计成绩）
+await evalJs(`document.querySelector('.mode-btn[data-mode="quiz"]').click(); true`);
+await sleep(400);
+check("刷题退出后回到测验板块正常", (await evalJs(`window.__cvt.stateInfo().mode`)) === "quiz");
+
+
 /* ---------- M. 控制台报错 ---------- */
 console.log("\n--- M. 控制台报错 ---");
 const noise = /GPU|Vulkan|gpu_|Fontconfig|DevTools|Autofill|voice|Registration response|favicon/i;

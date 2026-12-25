@@ -42,6 +42,8 @@ const LEGACY_STORE_KEY = (wbId) => `cvt:v1:${wbId}`;
 const REGISTRY_KEY = 'cvt:v2:booklist';
 const CURRENT_KEY = 'cvt:v2:current';
 const SETTINGS_KEY = 'cvt:v2:settings';
+const BOOK_OPTS_KEY = 'cvt:v2:book-options';
+const DEFAULT_PRACTICE_BATCH = 20;
 const IMPORTED_FALLBACK_KEY = (id) => `cvt:v2:imported:${id}`;
 const IDB_NAME = 'cvt-books', IDB_STORE = 'books';
 const PROGRESS_VERSION = 2;
@@ -161,6 +163,9 @@ const DEFAULT_SETTINGS = {
    * 而且和「按熟练度加权随机」叠在一起，用户根本看不出 55 是怎么来的。
    */
   drawCount: 20,
+  // 「刷题」板块：章节内题目的遍历顺序（order 原顺序 / random 随机 / weakest 由生到熟）。
+  // 刷题不计成绩、不改排期，顺序只影响这一遍的呈现次序。
+  practiceOrder: 'order',
   quizTypes: 'mix', timeGate: true,
   memorizeMs: 0,             // 答对后的记忆停顿；0 = 手动（等你按空格）
   autoSpeak: false, showPos: true,
@@ -207,6 +212,32 @@ function loadGlobalSettings() {
     }
   } catch { /* 兜底 */ }
   return { ...DEFAULT_SETTINGS };
+}
+
+/**
+ * 按书的刷题选项（2.1.4）：无原生章节的书按「每批次 XX 题」切虚拟章节。
+ * 与 settings（全局共享）不同，这个按书独立保存，换书不用重设。
+ */
+let bookOptions = {};
+function loadBookOptions() {
+  try {
+    const raw = localStorage.getItem(BOOK_OPTS_KEY);
+    const obj = raw ? JSON.parse(raw) : null;
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  } catch { return {}; }
+}
+function saveBookOptions() {
+  try { localStorage.setItem(BOOK_OPTS_KEY, JSON.stringify(bookOptions)); } catch { /* 尽力 */ }
+}
+function batchSizeOf(bookId) {
+  const v = Number(bookOptions[bookId]?.practiceBatch);
+  return Number.isFinite(v) && v >= 1 && v <= 200 ? Math.round(v) : DEFAULT_PRACTICE_BATCH;
+}
+function setBatchSize(bookId, n) {
+  const v = clamp(Math.round(Number(n) || DEFAULT_PRACTICE_BATCH), 1, 200);
+  bookOptions[bookId] = { ...(bookOptions[bookId] || {}), practiceBatch: v };
+  saveBookOptions();
+  return v;
 }
 
 function blankProgress() {
@@ -917,6 +948,47 @@ function chapterListOf() {
   return out;
 }
 
+/** 某本导入书是否有原生章节（设置页按书判断是否显示「每批次」输入框） */
+function hasNativeChaptersForBook(b) {
+  if (b.kind !== 'quiz') return false;
+  const doc = importedCache.get(b.id);
+  return !!(doc && Array.isArray(doc.questions) && doc.questions.some((q) => !!q.chapter));
+}
+
+/**
+ * 「刷题」板块的章节清单（2.1.4）：原生章节优先，无章节的书按每批次题数虚拟分章。
+ * 例如 223 题、每批次 20 ⇒ 12 章（前 11 章各 20，末章 3）。
+ * 返回 [{ key, label, keys }]，keys 保持书内原顺序。
+ */
+function practiceChaptersOf() {
+  const all = (state.wb?.words || []).map((w) => w.word);
+  if (chapterListOf().length > 0) {
+    const map = new Map();
+    for (const k of all) {
+      const ch = questionOf(k)?.chapter;
+      if (!ch) continue;
+      if (!map.has(ch)) map.set(ch, []);
+      map.get(ch).push(k);
+    }
+    return [...map.entries()].map(([ch, keys]) => ({ key: ch, label: ch, keys }));
+  }
+  const size = batchSizeOf(state.wbId);
+  const out = [];
+  for (let i = 0; i < all.length; i += size) {
+    const n = out.length + 1;
+    out.push({ key: `__part_${n}`, label: `第 ${n} 章`, keys: all.slice(i, i + size) });
+  }
+  return out;
+}
+
+/** 刷题章节对应的键列表；key === '' 表示全书 */
+function chapterKeysOf(key) {
+  const all = (state.wb?.words || []).map((w) => w.word);
+  if (!key) return all;
+  const ch = practiceChaptersOf().find((c) => c.key === key);
+  return ch ? ch.keys.slice() : all;
+}
+
 /**
  * 当前可抽取的键（题库支持按章节筛）。
  * 词库与「全部章节」时就是全库；题库筛了章节就只返回那一章的题。
@@ -933,20 +1005,35 @@ function scopedEntries() {
   return (state.wb?.words || []).filter((e) => keys.has(e.word));
 }
 
-/** 章节筛选条：只在题库书里显示；切换后由调用方重建队列 */
+/**
+ * 章节筛选条：题库书与「刷题」板块显示；切换后由调用方重建队列。
+ * 刷题模式下无原生章节的书按每批次题数虚拟分章（见 practiceChaptersOf）。
+ */
 function updateChapterBar() {
   const bar = $('chapterBar');
   if (!bar) return;
-  const quiz = isQuizBook();
-  bar.hidden = !quiz;
-  if (!quiz) return;
+  const practice = boardOf(state.mode) === 'practice';
+  if (!state.wb) { bar.hidden = true; return; }
+  bar.hidden = !(practice || isQuizBook());
+  if (bar.hidden) return;
   const sel = $('chapterSel');
+  const opt = (v, label) => `<option value="${escapeHtml(v)}">${escapeHtml(label)}</option>`;
+  if (practice) {
+    const chapters = practiceChaptersOf();
+    const u = unitOf();
+    sel.innerHTML = opt('', `全部章节（${state.wb.words.length} ${u}）`) +
+      chapters.map((c) => opt(c.key, `${c.label}（${c.keys.length} ${u}）`)).join('');
+    if (state.chapterFilter && !chapters.some((c) => c.key === state.chapterFilter)) {
+      state.chapterFilter = chapters[0]?.key || '';
+    }
+    sel.value = state.chapterFilter;
+    return;
+  }
   const counts = new Map();
   for (const e of state.wb.words) {
     const ch = questionOf(e.word)?.chapter || '';
     counts.set(ch, (counts.get(ch) || 0) + 1);
   }
-  const opt = (v, label) => `<option value="${escapeHtml(v)}">${escapeHtml(label)}</option>`;
   sel.innerHTML = opt('', `全部章节（${state.wb.words.length} 题）`) +
     chapterListOf().map((c) => opt(c, `${c}（${counts.get(c) || 0} 题）`)).join('');
   sel.value = state.chapterFilter;
@@ -1447,7 +1534,9 @@ function kbdHintHtml(item) {
     return `<kbd>空格</kbd> 显示${quiz ? '答案' : '释义'} · <kbd>←</kbd> <kbd>→</kbd> 翻页${quiz ? '' : ' · <kbd>S</kbd> 朗读'}`;
   }
   if (state.phase === 'answered') {
-    return `<kbd>空格</kbd> 下一个（答案会一直留着）${quiz ? '' : ' · <kbd>S</kbd> 再听一遍'}`;
+    return state.mode === 'practice'
+      ? '<kbd>空格</kbd> 下一个（按章节遍历 · 不计成绩）'
+      : `<kbd>空格</kbd> 下一个（答案会一直留着）${quiz ? '' : ' · <kbd>S</kbd> 再听一遍'}`;
   }
   const q = state.question;
   if (!q) return '';
@@ -1471,7 +1560,9 @@ function hintText(item) {
     return state.flashRevealed ? '自评一下（仅记错题，不计成绩）' : `空格 / 点按卡片  揭示${quiz ? '答案' : '释义'}`;
   }
   if (item.kind === 'browse') return state.flashRevealed ? '按 → 继续' : `空格 / 点按卡片  显示${quiz ? '答案' : '释义'}`;
-  if (state.phase === 'answered') return '答案会停在这里，看够了再继续 —— 这一步本身就是记忆';
+  if (state.phase === 'answered') return state.mode === 'practice'
+    ? '刷题不计成绩、不改排期 —— 看够了按空格继续'
+    : '答案会停在这里，看够了再继续 —— 这一步本身就是记忆';
   const q = state.question;
   if (!q) return '';
   if (q.q) {
@@ -1694,33 +1785,39 @@ function submitAnswer(correct, extra = {}) {
   if (!item || !state.question) return;
   const q = state.question;
   const elapsed = performance.now() - state.questionStart;
+  // 「刷题」板块：纯遍历练习，只核对答案，不写卡片/排期/成绩单/错题本
+  const practice = state.mode === 'practice';
 
   const grade = gradeOf(correct, q.type, item.word, elapsed);
   state.grade = grade;
   state.picked = extra.pickedIndex ?? extra.typed ?? null;
   state.phase = 'answered';
 
-  recordAnswer(item.word, q.type, correct, grade, elapsed);
-  schedule(item.word, grade);
-  // 熟练度主线：与 schedule() 分开维护 —— 前者管"现在还记得多少"（决定谁最生疏、被优先抽中），
-  // 后者管"什么时候再问"（旧到期队列用，可选）。
-  updateProficiency(getCard(item.word), grade);
-  bumpDay(correct ? 'ok' : 'bad');
-  if (!correct) {
-    state.sessionWrong.add(item.word);
-    state.stats.bad++;
+  if (practice) {
+    if (correct) state.stats.ok++; else state.stats.bad++;
   } else {
-    state.stats.ok++;
+    recordAnswer(item.word, q.type, correct, grade, elapsed);
+    schedule(item.word, grade);
+    // 熟练度主线：与 schedule() 分开维护 —— 前者管"现在还记得多少"（决定谁最生疏、被优先抽中），
+    // 后者管"什么时候再问"（旧到期队列用，可选）。
+    updateProficiency(getCard(item.word), grade);
+    bumpDay(correct ? 'ok' : 'bad');
+    if (!correct) {
+      state.sessionWrong.add(item.word);
+      state.stats.bad++;
+    } else {
+      state.stats.ok++;
+    }
+    flushProgress();
   }
-  flushProgress();
 
-  if (correct) showStamp(grade === 1 ? 'g1' : 'g2', grade === 1 ? '慢' : '对');
+  if (correct) showStamp(practice ? 'g2' : (grade === 1 ? 'g1' : 'g2'), practice ? '对' : (grade === 1 ? '慢' : '对'));
   else showStamp('g0', '错');
 
   renderFeedback(q, correct, grade, extra);
 
-  // 答错 → 本轮稍后再来（最多 2 次，防死循环）
-  if (!correct) {
+  // 答错 → 本轮稍后再来（最多 2 次，防死循环）；刷题遍历一遍到底，不重排
+  if (!practice && !correct) {
     const times = state.requeued.get(item.word) || 0;
     if (times < 2) {
       state.requeued.set(item.word, times + 1);
@@ -1730,15 +1827,17 @@ function submitAnswer(correct, extra = {}) {
   }
 
   // 判定完先朗读一遍（答对答错都读）——「让我记一下」的一半是「让我听一遍」
-  if (correct && progress.settings.autoSpeak) speak(q.entry.word);
+  if (!practice && correct && progress.settings.autoSpeak) speak(q.entry.word);
 
   showNextControls();
   $('kbdHint').innerHTML = kbdHintHtml(item);
-  updateCounters();
+  if (!practice) updateCounters();
 
   // ⚠️ 这里刻意**不**自动翻页：刷词的意义在于答案停在眼前那几秒。
-  // 想自动走的话由 settings.memorizeMs 控制，且只对答对生效（答错必须自己读完）。
-  if (correct && progress.settings.memorizeMs > 0) {
+  // 刷题同样停住等空格；记忆停顿只属于计入成绩的测验路径。
+  if (practice) {
+    $('fbHold').innerHTML = `不计成绩 · 看够了按 <kbd>空格</kbd> 继续`;
+  } else if (correct && progress.settings.memorizeMs > 0) {
     const secs = Math.round(progress.settings.memorizeMs / 1000);
     $('fbHold').innerHTML = `<span class="dot"></span> ${secs} 秒后自动继续 · 想多看一会儿就按 <kbd>空格</kbd> 立刻走`;
     const token = ++state.advanceToken;
@@ -1776,15 +1875,16 @@ function showNextControls() {
 
 function renderFeedback(q, correct, grade, extra) {
   const fb = $('feedback');
+  const practice = state.mode === 'practice';
   fb.hidden = false;
-  fb.className = `feedback ${correct ? (grade === 1 ? 'meh' : 'ok') : 'no'}`;
+  fb.className = `feedback ${correct ? (!practice && grade === 1 ? 'meh' : 'ok') : 'no'}`;
 
   const entry = q.entry;
   if (extra.dunno) {
     $('fbVerdict').textContent = '标了「我不会」';
   } else {
     $('fbVerdict').textContent = correct
-      ? (grade === 1 ? '答对了，但只能算「模糊」' : '答对了')
+      ? (!practice && grade === 1 ? '答对了，但只能算「模糊」' : '答对了')
       : '答错了';
   }
 
@@ -1800,7 +1900,9 @@ function renderFeedback(q, correct, grade, extra) {
     const typed = (extra.typed || '').trim();
     $('fbAnswer').innerHTML = answerHtml;
     if (extra.dunno) {
-      $('fbNote').textContent = '标了「我不会」按答错算 —— 这比瞎蒙一个更诚实，排期也会更早再问你。';
+      $('fbNote').textContent = practice
+        ? '标了「我不会」按答错算 —— 不计成绩，只核对答案。'
+        : '标了「我不会」按答错算 —— 这比瞎蒙一个更诚实，排期也会更早再问你。';
     } else if (!correct && typed) {
       $('fbNote').innerHTML = `你写的是 ${diffHtml(typed, entry.word)} —— ` +
         `标出来的那一处就是错在哪。正确答案是 <b>${escapeHtml(entry.word)}</b>。`;
@@ -1809,7 +1911,7 @@ function renderFeedback(q, correct, grade, extra) {
     }
   } else {
     $('fbAnswer').innerHTML = answerHtml;
-    $('fbNote').innerHTML = correct && grade === 1
+    $('fbNote').innerHTML = !practice && correct && grade === 1
       ? (state.sessionWrong.has(entry.word)
         ? '<b>本轮你已经答错过这个词</b>，刚看过答案再选对不算真会，所以记「模糊」。'
         : '答得偏慢（超过 10 秒），多半是在排除，记「模糊」。')
@@ -1852,15 +1954,18 @@ function renderQuizFeedback(q, correct, grade, extra) {
 
   const missed = ans.filter((k) => !keys.includes(k));
   const more = keys.filter((k) => !ans.includes(k));
+  const practice = state.mode === 'practice';
   if (extra.dunno) {
-    $('fbNote').textContent = '标了「我不会」按答错算 —— 这比瞎蒙更诚实，排期会更早再问你。';
+    $('fbNote').textContent = practice
+      ? '标了「我不会」按答错算 —— 不计成绩，只核对答案。'
+      : '标了「我不会」按答错算 —— 这比瞎蒙更诚实，排期会更早再问你。';
   } else if (!correct) {
     const bits = [];
     if (missed.length) bits.push(`漏选 ${missed.join('、')}`);
     if (more.length) bits.push(`多选 ${more.join('、')}`);
     $('fbNote').innerHTML = `你选了 <b>${keys.length ? escapeHtml(keys.join('、')) : '（没选）'}</b>` +
       (bits.length ? ` —— ${bits.join('，')}` : '') + '。多选题漏选、多选都算错。';
-  } else if (grade === 1) {
+  } else if (!practice && grade === 1) {
     $('fbNote').innerHTML = state.sessionWrong.has(q.word)
       ? '<b>本轮你已经答错过这道题</b>，刚看过答案再选对不算真会，所以记「模糊」。'
       : '答得偏慢，多半是在逐个排除，记「模糊」。';
@@ -2034,6 +2139,21 @@ function showDone() {
     return;
   }
 
+  if (state.mode === 'practice') {
+    const ch = practiceChaptersOf().find((c) => c.key === state.chapterFilter);
+    const scope = state.chapterFilter ? (ch ? ch.label : '当前章节') : '全书';
+    $('doneTitle').textContent = `${scope}刷完了`;
+    $('doneText').textContent = `${scope}共 ${state.queue.length} ${unitOf()} · 本遍答对 ${state.stats.ok} · 答错 ${state.stats.bad}。不计成绩、不改排期，可在左上角换一章继续。`;
+    $('doneGrid').hidden = true;
+    $('doneBatchQuiz').hidden = true;
+    $('doneDraw').hidden = true;
+    $('doneMistakes').hidden = true;
+    $('doneStats').hidden = true;
+    $('doneMore').hidden = false;
+    $('doneMore').textContent = '再刷一遍本章';
+    return;
+  }
+
   if (state.mode === 'flash') {
     $('doneTitle').textContent = '过完一遍了';
     $('doneText').textContent = `过${unitOf()}不计成绩、不改排期。要验证记住了没有，去「测验」。`;
@@ -2086,22 +2206,39 @@ function showDone() {
 
 /* ---------------- 板块切换 ---------------- */
 /*
- * 四个板块各管一件事（2026-10-30 用户要求重排导航）：
+ * 五个板块各管一件事（2.1.4 新增「刷题」）：
  *   learn    学新词（内含快速过词 / 乱序浏览作为辅助）
  *   quiz     考已学过的词（抽最生疏的 N 个；刚学完那批可在结算页再过一遍）
+ *   practice 按章节遍历刷题（不计成绩、不改排期；无章节的书按每批次题数虚拟分章）
  *   stats    看数据
  *   settings 调设置 + 学习记录管理 + 关于
  *
  * `state.mode` 仍然是"卡片舞台怎么渲染"的唯一开关，取值比板块更细：
- *   learn | quiz | flash | browse   —— 前两个是主线，后两个是学习辅助
+ *   learn | quiz | practice | flash | browse
  * 所以板块与 mode 是两层：learn 板块下的 flash/browse 也算 learn 板块。
  */
 /** 某个 mode 归属哪个板块 */
 function boardOf(mode) {
   if (mode === 'stats') return 'stats';
   if (mode === 'settings') return 'settings';
+  if (mode === 'practice') return 'practice';
   if (mode === 'flash' || mode === 'browse') return 'learn';
   return mode === 'learn' ? 'learn' : 'quiz';
+}
+
+/**
+ * 「刷题」板块：遍历所选章节的全部题目，不计成绩、不改排期。
+ * 顺序由「设置 → 学习节奏 → 刷题顺序」决定（原顺序 / 随机 / 由生到熟）。
+ */
+function buildPracticeQueue() {
+  const order = progress.settings.practiceOrder || 'order';
+  let list = chapterKeysOf(state.chapterFilter).slice();
+  if (order === 'random') list = shuffle(list);
+  else if (order === 'weakest') {
+    const today = localDayNum();
+    list.sort((a, b) => rankProf(getCard(a), today) - rankProf(getCard(b), today));
+  }
+  return list.map((w) => ({ word: w, kind: 'practice', type: pickType(getCard(w)) }));
 }
 
 function setMode(mode) {
@@ -2125,6 +2262,24 @@ function setMode(mode) {
 
   if (board === 'stats') { renderStats(); return; }
   if (board === 'settings') { renderSettings(); return; }
+
+  if (mode === 'practice') {
+    // 刷题是纯遍历练习：不写卡片、排期、成绩单、错题本；本轮统计只用于结算页显示
+    // 进入板块默认选第 1 章（用户主动选「全部章节」时由 change 监听直接重建，不经过这里）
+    if (!state.chapterFilter) {
+      const first = practiceChaptersOf()[0];
+      if (first) state.chapterFilter = first.key;
+      updateChapterBar();
+    }
+    state.batch = null; state.batchWords = []; state.batchMode = null;
+    state.stats = { ok: 0, bad: 0 };
+    state.requeued.clear(); state.sessionWrong.clear();
+    state.queue = buildPracticeQueue();
+    state.idx = 0;
+    $('grades').hidden = false;
+    renderCard();
+    return;
+  }
 
   if (mode === 'browse') {
     state.browse.order = shuffle(scopedWords());
@@ -2420,6 +2575,7 @@ function renderSettings() {
   $('lblNew').textContent = isQuizBook() ? '每日新题上限' : '每日新词上限';
   $('setNew').value = st.newPerDay;
   $('setDraw').value = st.drawCount;
+  $('setPracticeOrder').value = st.practiceOrder || 'order';
   $('setTypes').value = st.quizTypes;
   $('setMemorize').value = String(st.memorizeMs);
   $('setTimeGate').checked = !!st.timeGate;
@@ -2602,7 +2758,14 @@ function wireEvents() {
       const board = boardOf(state.mode);
       if (board === 'stats') { renderStats(); return; }
       if (board === 'settings') { renderSettings(); return; }
-      setMode(board === 'learn' ? 'learn' : 'quiz');
+      if (board === 'practice' && !state.chapterFilter) {
+        // 用户主动选「全部章节」：别被进入板块时「默认第 1 章」覆盖
+        state.queue = buildPracticeQueue(); state.idx = 0;
+        state.stats = { ok: 0, bad: 0 };
+        renderCard();
+        return;
+      }
+      setMode(board === 'practice' ? 'practice' : (board === 'learn' ? 'learn' : 'quiz'));
       updateChapterBar();
       toast(state.chapterFilter ? `只刷「${state.chapterFilter}」` : '已回到全部章节');
     });
@@ -2612,6 +2775,7 @@ function wireEvents() {
     // 「再来一批/再来一轮」跟着当前板块走，不要固定回测验
     const m = boardOf(state.mode);
     if (m === 'stats' || m === 'settings') { setMode('learn'); return; }
+    if (m === 'practice') { setMode('practice'); return; }
     const built = buildQueue(m === 'learn' ? { only: 'new' } : { only: 'review' });
     if (!built.q.length) {
       const u = unitOf();
@@ -2653,6 +2817,12 @@ function wireEvents() {
   });
   num('setNew', 'newPerDay', 0, 200);
   num('setDraw', 'drawCount', 1, 200);
+  $('setPracticeOrder').addEventListener('change', (e) => {
+    progress.settings.practiceOrder = e.target.value;
+    saveProgress();
+    if (boardOf(state.mode) === 'practice') { state.queue = buildPracticeQueue(); state.idx = 0; renderCard(); }
+    toast(`刷题顺序已改为「${e.target.selectedOptions[0]?.textContent || '按原顺序'}」`);
+  });
   $('setTypes').addEventListener('change', (e) => {
     progress.settings.quizTypes = e.target.value; saveProgress();
     toast('已改题型，下一张生效');
@@ -2713,6 +2883,21 @@ function wireEvents() {
       if (btn.dataset.act === 'use') switchToBook(id);
       else if (btn.dataset.act === 'rename') beginRenameBook(id);
       else if (btn.dataset.act === 'del') deleteBook(id);
+    });
+    listBox.addEventListener('change', (e) => {
+      const inp = e.target.closest('.bk-batch-input');
+      if (!inp) return;
+      const id = inp.closest('.bk-row')?.dataset.id;
+      if (!id) return;
+      const v = setBatchSize(id, inp.value);
+      inp.value = v;
+      if (boardOf(state.mode) === 'practice') {
+        state.chapterFilter = practiceChaptersOf()[0]?.key || '';
+        setMode('practice');
+        toast(`每批次 ${v} 题，章节已重算`);
+      } else {
+        toast(`每批次 ${v} 题，刷题时按此分章`);
+      }
     });
   }
   // 顶栏书名可点：跳到设置页的词库管理（切换词库的最短路径）
@@ -2832,6 +3017,7 @@ function buildBackupPayload() {
     app: 'cet-vocab-trainer', format: 2, version: PROGRESS_VERSION,
     exportedAt: new Date().toISOString(),
     settings: { ...progress.settings },
+    bookOptions: { ...bookOptions },
     current: state.wbId,
     books,
     importedBooks: bookList.filter((b) => b.source === 'imported')
@@ -2892,6 +3078,9 @@ async function restoreBackupV2(data) {
     settings = { ...DEFAULT_SETTINGS, ...data.settings };
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 尽力 */ }
   }
+  bookOptions = data.bookOptions && typeof data.bookOptions === 'object' && !Array.isArray(data.bookOptions)
+    ? { ...data.bookOptions } : {};
+  saveBookOptions();
   // ② 每本书的学习进度
   for (const b of data.books || []) {
     if (!b || !b.id || !b.progress) continue;
@@ -3060,6 +3249,8 @@ function factoryReset() {
     try { localStorage.removeItem(STORE_KEY(b.id)); } catch { /* 尽力 */ }
   }
   settings = { ...DEFAULT_SETTINGS };
+  bookOptions = {};
+  saveBookOptions();
   progress = normalizeProgress({ ...blankProgress(), times: [] });
   progress.settings = settings;
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 尽力 */ }
@@ -3187,6 +3378,14 @@ function installDebugHandle() {
     restoreTips: (w, tip) => { if (tip) state.tips.set(w, tip); renderCard(); return state.tips.size; },
     masteredCount: () => countAll().mastered,
     isMastered: (w) => isMastered(getCard(w)),
+    /* ---- 刷题板块（2.1.4）只读句柄 ---- */
+    practiceInfo: () => ({
+      chapters: practiceChaptersOf().map((c) => ({ key: c.key, label: c.label, count: c.keys.length })),
+      filter: state.chapterFilter,
+      batchSize: batchSizeOf(state.wbId),
+      order: progress.settings.practiceOrder || 'order',
+      queue: state.queue.map((x) => x.word),
+    }),
     /* ---- 题库（2.1.0）只读句柄 ---- */
     isQuiz: () => isQuizBook(),
     quizInfo: () => ({
@@ -3680,6 +3879,7 @@ function renderBooks() {
         ${b.kind === 'quiz' ? '<span class="bk-tag quiz">题库</span>' : ''}
         <span class="bk-meta">${b.count} ${b.kind === 'quiz' ? '题' : '词'} · 已学 ${meta.cards} · 记住 ${meta.mastered} · ${meta.days} 天</span>
       </div>
+      ${hasNativeChaptersForBook(b) ? '' : `<label class="bk-batch" title="刷题模式下按每批次题数切分章节">每批次 <input type="number" class="bk-batch-input" data-batch-book="${escapeHtml(b.id)}" min="1" max="200" step="1" value="${batchSizeOf(b.id)}" aria-label="${escapeHtml(b.name)} 每批次题数"> 题</label>`}
       <div class="bk-actions">
         ${isCur ? '' : '<button class="btn" data-act="use">使用</button>'}
         ${b.source === 'imported'
@@ -3758,6 +3958,7 @@ async function deleteBook(id) {
   try { localStorage.removeItem(STORE_KEY(id)); } catch { /* 尽力 */ }
   bookList = bookList.filter((b) => b.id !== id);
   saveRegistry();
+  delete bookOptions[id]; saveBookOptions();
   if (state.wbId === id) {
     const fallback = bookList[0];
     if (fallback) {
@@ -3774,6 +3975,7 @@ async function deleteBook(id) {
 /* ---------------- 启动 ---------------- */
 async function boot() {
   wireEvents();
+  bookOptions = loadBookOptions();
   if ('speechSynthesis' in window) {
     pickVoice();
     speechSynthesis.onvoiceschanged = pickVoice;
